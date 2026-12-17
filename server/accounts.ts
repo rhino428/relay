@@ -5,6 +5,12 @@ import { dirname } from "node:path";
 
 export type UserRole = "owner" | "member";
 export type Permission = "control" | "view";
+export const THEMES = ["sky", "midnight", "forest", "sunset"] as const;
+export type ThemeId = (typeof THEMES)[number];
+
+export function isThemeId(value: unknown): value is ThemeId {
+  return typeof value === "string" && (THEMES as readonly string[]).includes(value);
+}
 
 export type User = {
   id: string;
@@ -13,6 +19,8 @@ export type User = {
   role: UserRole;
   disabled: boolean;
   createdAt: number;
+  accessCode: string;
+  theme: ThemeId;
 };
 
 export type DeviceInfo = {
@@ -74,6 +82,8 @@ type UserRow = {
   role: UserRole;
   disabled: number;
   created_at: number;
+  access_code: string | null;
+  theme: string | null;
 };
 
 type DeviceRow = {
@@ -85,6 +95,7 @@ type DeviceRow = {
   pairing_expires_at: number | null;
   paired_at: number | null;
   created_at: number;
+  host_code: string | null;
 };
 
 type ShareRow = {
@@ -103,6 +114,7 @@ const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const PAIRING_TTL_MS = 10 * 60 * 1000;
 const USERNAME_RE = /^[A-Za-z0-9_.-]{3,32}$/;
 const DEVICE_ID_RE = /^[A-Za-z0-9_-]{6,64}$/;
+const ACCESS_CODE_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{3,63}$/;
 
 function now(): number {
   return Date.now();
@@ -127,6 +139,42 @@ function normalizeCode(value: unknown): string {
   return typeof value === "string"
     ? value.trim().toUpperCase().replace(/[^A-Z0-9]/g, "")
     : "";
+}
+
+function normalizeAccessCode(value: unknown): string {
+  return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+
+function validateAccessCode(value: string): string {
+  const code = value.trim();
+  if (!ACCESS_CODE_RE.test(code)) {
+    throw new AccountError(
+      400,
+      "invalid_access_code",
+      "Access code must be 4-64 letters, numbers, dashes or underscores.",
+    );
+  }
+  return code;
+}
+
+function makeAccessCode(): string {
+  const bytes = randomBytes(8);
+  let raw = "";
+  for (const byte of bytes) raw += CODE_ALPHABET[byte % CODE_ALPHABET.length].toLowerCase();
+  return `${raw.slice(0, 4)}-${raw.slice(4)}`;
+}
+
+function makeHostCode(): string {
+  const bytes = randomBytes(8);
+  let raw = "";
+  for (const byte of bytes) raw += CODE_ALPHABET[byte % CODE_ALPHABET.length];
+  return `${raw.slice(0, 4)}-${raw.slice(4)}`;
+}
+
+function normalizeHostCode(value: unknown): string {
+  const raw = normalizeCode(value);
+  if (raw.length === 8) return `${raw.slice(0, 4)}-${raw.slice(4)}`;
+  return raw;
 }
 
 function validateUsername(username: string): string {
@@ -162,6 +210,8 @@ function toUser(row: UserRow): User {
     role: row.role,
     disabled: Boolean(row.disabled),
     createdAt: row.created_at,
+    accessCode: row.access_code ?? "",
+    theme: isThemeId(row.theme) ? row.theme : "sky",
   };
 }
 
@@ -256,6 +306,65 @@ export class AccountsStore {
       CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
       CREATE INDEX IF NOT EXISTS idx_shares_user ON device_shares(user_id);
     `);
+
+    this.ensureColumn("users", "access_code", "TEXT");
+    this.ensureColumn("users", "theme", "TEXT NOT NULL DEFAULT 'sky'");
+    this.ensureColumn("devices", "host_code", "TEXT");
+    this.db.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_users_access_code
+        ON users(access_code COLLATE NOCASE) WHERE access_code IS NOT NULL;
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_devices_host_code
+        ON devices(host_code) WHERE host_code IS NOT NULL;
+    `);
+
+    const missing = this.db
+      .query("SELECT id FROM users WHERE access_code IS NULL OR access_code = ''")
+      .all() as { id: string }[];
+    for (const row of missing) {
+      this.db
+        .query("UPDATE users SET access_code = ? WHERE id = ?")
+        .run(this.uniqueAccessCode(), row.id);
+    }
+  }
+
+  private ensureColumn(table: string, column: string, definition: string): void {
+    const columns = this.db
+      .query(`PRAGMA table_info(${table})`)
+      .all() as { name: string }[];
+    if (!columns.some((item) => item.name === column)) {
+      this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
+  }
+
+  private uniqueAccessCode(): string {
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const code = makeAccessCode();
+      const exists = this.db
+        .query("SELECT 1 AS present FROM users WHERE access_code = ? COLLATE NOCASE")
+        .get(code);
+      if (!exists) return code;
+    }
+    return `${makeAccessCode()}-${randomBytes(2).toString("hex")}`;
+  }
+
+  private uniqueHostCode(): string {
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const code = makeHostCode();
+      const exists = this.db
+        .query("SELECT 1 AS present FROM devices WHERE host_code = ?")
+        .get(code);
+      if (!exists) return code;
+    }
+    return `${makeHostCode()}-${randomBytes(1).toString("hex").toUpperCase()}`;
+  }
+
+  private ensureAccessCodeFree(code: string, exceptUserId?: string): void {
+    const row = this.db
+      .query("SELECT id FROM users WHERE access_code = ? COLLATE NOCASE")
+      .get(code) as { id: string } | null;
+    if (row && row.id !== exceptUserId) {
+      throw new AccountError(409, "access_code_taken", "That access code is already used.");
+    }
   }
 
   private getUserRow(id: string): UserRow | null {
@@ -364,11 +473,12 @@ export class AccountsStore {
     const createdAt = now();
     const displayName =
       (input.displayName ?? "").trim().slice(0, 48) || username;
+    const accessCode = this.uniqueAccessCode();
     this.db
       .query(
-        "INSERT INTO users (id, username, display_name, password_hash, role, disabled, created_at) VALUES (?, ?, ?, ?, 'owner', 0, ?)",
+        "INSERT INTO users (id, username, display_name, password_hash, role, disabled, created_at, access_code, theme) VALUES (?, ?, ?, ?, 'owner', 0, ?, ?, 'sky')",
       )
-      .run(id, username, displayName, passwordHash, createdAt);
+      .run(id, username, displayName, passwordHash, createdAt, accessCode);
     return {
       id,
       username,
@@ -376,6 +486,8 @@ export class AccountsStore {
       role: "owner",
       disabled: false,
       createdAt,
+      accessCode,
+      theme: "sky",
     };
   }
 
@@ -498,11 +610,12 @@ export class AccountsStore {
     const createdAt = now();
     const displayName =
       (input.displayName ?? "").trim().slice(0, 48) || username;
+    const accessCode = this.uniqueAccessCode();
     this.db
       .query(
-        "INSERT INTO users (id, username, display_name, password_hash, role, disabled, created_at) VALUES (?, ?, ?, ?, 'member', 0, ?)",
+        "INSERT INTO users (id, username, display_name, password_hash, role, disabled, created_at, access_code, theme) VALUES (?, ?, ?, ?, 'member', 0, ?, ?, 'sky')",
       )
-      .run(id, username, displayName, passwordHash, createdAt);
+      .run(id, username, displayName, passwordHash, createdAt, accessCode);
     this.db
       .query("UPDATE invites SET used_by = ?, used_at = ? WHERE code_hash = ?")
       .run(id, createdAt, invite.code_hash);
@@ -515,9 +628,195 @@ export class AccountsStore {
         role: "member",
         disabled: false,
         createdAt,
+        accessCode,
+        theme: "sky",
       },
       ...session,
     };
+  }
+
+  /* ---------------------------------------------------------------- */
+  /*  Personal access codes and themes                                 */
+  /* ---------------------------------------------------------------- */
+
+  findUserByAccessCode(input: string): User | null {
+    const code = normalizeAccessCode(input);
+    if (!code) return null;
+    const row = this.db
+      .query(
+        "SELECT * FROM users WHERE lower(access_code) = ? AND disabled = 0",
+      )
+      .get(code) as UserRow | null;
+    return row ? toUser(row) : null;
+  }
+
+  listAllUsers(): User[] {
+    const rows = this.db
+      .query("SELECT * FROM users ORDER BY created_at ASC")
+      .all() as UserRow[];
+    return rows.map(toUser);
+  }
+
+  async ensureSeedUser(input: {
+    username: string;
+    displayName: string;
+    accessCode: string;
+    role?: UserRole;
+  }): Promise<User> {
+    const existing = this.getUserRowByName(input.username);
+    if (existing) return toUser(existing);
+    const username = validateUsername(input.username);
+    const accessCode = validateAccessCode(input.accessCode);
+    this.ensureAccessCodeFree(accessCode);
+    const id = `usr-${randomBytes(8).toString("hex")}`;
+    const passwordHash = await Bun.password.hash(newToken());
+    const createdAt = now();
+    const displayName =
+      (input.displayName ?? "").trim().slice(0, 48) || username;
+    this.db
+      .query(
+        "INSERT INTO users (id, username, display_name, password_hash, role, disabled, created_at, access_code, theme) VALUES (?, ?, ?, ?, ?, 0, ?, ?, 'sky')",
+      )
+      .run(
+        id,
+        username,
+        displayName,
+        passwordHash,
+        input.role ?? "member",
+        createdAt,
+        accessCode,
+      );
+    return toUser(this.getUserRow(id)!);
+  }
+
+  async createAccessUser(input: {
+    username?: string;
+    displayName?: string;
+    accessCode?: string;
+  }): Promise<User> {
+    let username = (input.username ?? "").trim();
+    if (!username) {
+      const base =
+        (input.displayName ?? "user")
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9_.-]/g, "")
+          .slice(0, 20) || "user";
+      username = `${base}-${randomBytes(2).toString("hex")}`;
+    }
+    username = validateUsername(username);
+    if (this.getUserRowByName(username)) {
+      throw new AccountError(409, "username_taken", "That username is already used.");
+    }
+    const rawCode = (input.accessCode ?? "").trim();
+    const accessCode = rawCode ? validateAccessCode(rawCode) : this.uniqueAccessCode();
+    this.ensureAccessCodeFree(accessCode);
+    const id = `usr-${randomBytes(8).toString("hex")}`;
+    const passwordHash = await Bun.password.hash(newToken());
+    const createdAt = now();
+    const displayName =
+      (input.displayName ?? "").trim().slice(0, 48) || username;
+    this.db
+      .query(
+        "INSERT INTO users (id, username, display_name, password_hash, role, disabled, created_at, access_code, theme) VALUES (?, ?, ?, ?, 'member', 0, ?, ?, 'sky')",
+      )
+      .run(id, username, displayName, passwordHash, createdAt, accessCode);
+    return toUser(this.getUserRow(id)!);
+  }
+
+  setAccessCode(targetUserId: string, input: string): User {
+    const target = this.getUserRow(targetUserId);
+    if (!target) {
+      throw new AccountError(404, "user_not_found", "User not found.");
+    }
+    const accessCode = validateAccessCode(input);
+    this.ensureAccessCodeFree(accessCode, targetUserId);
+    this.db
+      .query("UPDATE users SET access_code = ? WHERE id = ?")
+      .run(accessCode, targetUserId);
+    return toUser({ ...target, access_code: accessCode });
+  }
+
+  changeOwnAccessCode(userId: string, input: string): User {
+    this.requireActiveUser(userId);
+    return this.setAccessCode(userId, input);
+  }
+
+  setUserTheme(userId: string, theme: unknown): User {
+    const row = this.requireActiveUser(userId);
+    if (!isThemeId(theme)) {
+      throw new AccountError(400, "invalid_theme", "That theme is not available.");
+    }
+    this.db.query("UPDATE users SET theme = ? WHERE id = ?").run(theme, userId);
+    return toUser({ ...row, theme });
+  }
+
+  /* ---------------------------------------------------------------- */
+  /*  Host pairing codes                                               */
+  /* ---------------------------------------------------------------- */
+
+  ensureHostCode(deviceId: string): string {
+    const row = this.getDeviceRow(deviceId);
+    if (!row) {
+      throw new AccountError(404, "device_not_found", "Device not found.");
+    }
+    if (row.host_code) return row.host_code;
+    const code = this.uniqueHostCode();
+    this.db
+      .query("UPDATE devices SET host_code = ?, updated_at = ? WHERE id = ?")
+      .run(code, now(), deviceId);
+    return code;
+  }
+
+  rotateHostCode(deviceId: string): string {
+    const row = this.getDeviceRow(deviceId);
+    if (!row) {
+      throw new AccountError(404, "device_not_found", "Device not found.");
+    }
+    const code = this.uniqueHostCode();
+    const timestamp = now();
+    this.db
+      .query("UPDATE devices SET host_code = ?, updated_at = ? WHERE id = ?")
+      .run(code, timestamp, deviceId);
+    this.db
+      .query(
+        "UPDATE device_shares SET revoked_at = ? WHERE device_id = ? AND revoked_at IS NULL",
+      )
+      .run(timestamp, deviceId);
+    return code;
+  }
+
+  getHostCode(deviceId: string): string | null {
+    return this.getDeviceRow(deviceId)?.host_code ?? null;
+  }
+
+  redeemHostCode(codeInput: string, userId: string): DeviceRecord {
+    this.requireActiveUser(userId);
+    const code = normalizeHostCode(codeInput);
+    if (!code) {
+      throw new AccountError(400, "invalid_pairing_code", "Enter a pairing code.");
+    }
+    const row = this.db
+      .query("SELECT * FROM devices WHERE host_code = ?")
+      .get(code) as DeviceRow | null;
+    if (!row) {
+      throw new AccountError(
+        400,
+        "invalid_pairing_code",
+        "That pairing code is not valid. Check the code on the host PC.",
+      );
+    }
+    const timestamp = now();
+    this.db
+      .query(
+        `INSERT INTO device_shares (device_id, user_id, permission, created_at, revoked_at)
+         VALUES (?, ?, 'control', ?, NULL)
+         ON CONFLICT(device_id, user_id) DO UPDATE SET
+           permission = 'control',
+           revoked_at = NULL`,
+      )
+      .run(row.id, userId, timestamp);
+    return toDevice(row);
   }
 
   /* ---------------------------------------------------------------- */

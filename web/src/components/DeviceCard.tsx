@@ -14,7 +14,7 @@ export function DeviceCard({ device, onConnect }: DeviceCardProps) {
 
   return (
     <article
-      className={`device-card${device.busy ? " is-busy" : ""}`}
+      className={`device-card${device.busy ? " is-busy" : ""}${device.online ? "" : " is-offline"}`}
       data-tone={tone}
       aria-label={device.name}
     >
@@ -24,10 +24,10 @@ export function DeviceCard({ device, onConnect }: DeviceCardProps) {
 
         <div className="art__top">
           <span
-            className={`status-chip${device.busy ? " status-chip--busy" : ""}`}
+            className={`status-chip${!device.online ? " status-chip--offline" : device.busy ? " status-chip--busy" : ""}`}
           >
             <span className="status-dot" />
-            {device.busy ? "In session" : "Online"}
+            {!device.online ? "Offline" : device.busy ? "In session" : "Online"}
           </span>
           <span className="art__tag">
             Relay · {device.stream.width}×{device.stream.height}
@@ -83,20 +83,27 @@ export function DeviceCard({ device, onConnect }: DeviceCardProps) {
         <div className="device-card__foot">
           <p className="device-card__note">
             <span>
-              {device.busy ? "Someone is using this PC" : "Ready to stream"}
+              {!device.online
+                ? "This PC is offline"
+                : device.busy
+                  ? "Someone is using this PC"
+                  : "Ready to stream"}
             </span>
             <small>
-              {device.busy
-                ? "Connecting will end their session."
-                : "Up to 60 fps · WebRTC video"}
+              {!device.online
+                ? "Start Relay Agent on that PC to connect."
+                : device.busy
+                  ? "Connecting will end their session."
+                  : "Up to 60 fps · WebRTC video"}
             </small>
           </p>
           <button
             type="button"
             className={`btn ${device.busy ? "btn--outline" : "btn--primary"}`}
+            disabled={!device.online}
             onClick={() => onConnect(device)}
           >
-            {device.busy ? "Take over" : "Connect"}
+            {!device.online ? "Offline" : device.busy ? "Take over" : "Connect"}
             <ArrowRight size={16} />
           </button>
         </div>

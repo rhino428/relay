@@ -5,6 +5,7 @@ import { extname, resolve, sep } from "node:path";
 import {
   AccountError,
   AccountsStore,
+  THEMES,
   type DeviceInfo,
   type User,
 } from "./accounts";
@@ -17,6 +18,11 @@ const VERSION = "0.1.0";
 const DATA_DIR =
   process.env.RELAY_DATA_DIR?.trim() || resolve(import.meta.dir, "../data");
 const store = new AccountsStore(resolve(DATA_DIR, "relay.sqlite"));
+await store.ensureSeedUser({
+  username: "theo",
+  displayName: "Theo",
+  accessCode: "theo123",
+});
 
 /* ------------------------------------------------------------------ */
 /*  Access key                                                         */
@@ -364,9 +370,10 @@ function endActiveSession(
   }
 }
 
-function disconnectUser(userId: string): void {
+function disconnectUser(userId: string, exceptClientId?: string): void {
   for (const [clientId, ws] of Array.from(webClients.entries())) {
     if (ws.data.userId !== userId) continue;
+    if (exceptClientId && clientId === exceptClientId) continue;
     for (const [deviceId, activeClient] of Array.from(activeSessions.entries())) {
       if (activeClient === clientId) {
         endActiveSession(deviceId, "Access removed.", clientId);
@@ -526,12 +533,11 @@ function handleAgentMessage(ws: ServerWebSocket<WSData>, message: any): void {
         JSON.stringify({ type: "deviceToken", token: saved.issuedToken }),
       );
     }
-    if (saved.pairingCode) {
-      safeSend(
-        ws,
-        JSON.stringify({ type: "pairingCode", code: saved.pairingCode }),
-      );
-      schedulePairingRefresh(device.id, ws);
+    try {
+      const hostCode = store.ensureHostCode(device.id);
+      safeSend(ws, JSON.stringify({ type: "pairingCode", code: hostCode }));
+    } catch {
+      // Pairing stays unavailable until the device registers again.
     }
 
     broadcastDevices();
@@ -541,10 +547,25 @@ function handleAgentMessage(ws: ServerWebSocket<WSData>, message: any): void {
   if (message.type === "pairingCodeRequest") {
     const deviceId = ws.data.deviceId;
     if (!deviceId) return;
-    if (store.getDevice(deviceId)?.ownerUserId) return;
     const entry = agents.get(deviceId);
     if (!entry || entry.ws !== ws) return;
-    sendPairingCode(deviceId, ws);
+    try {
+      const code = store.rotateHostCode(deviceId);
+      endActiveSession(deviceId, "The host randomized the pairing code.");
+      safeSend(ws, JSON.stringify({ type: "pairingCode", code }));
+      broadcastDevices();
+    } catch {
+      // Keep the current code if rotation failed.
+    }
+    return;
+  }
+
+  if (message.type === "stopSession") {
+    const deviceId = ws.data.deviceId;
+    if (!deviceId) return;
+    const entry = agents.get(deviceId);
+    if (!entry || entry.ws !== ws) return;
+    endActiveSession(deviceId, "The session ended on the host.");
     return;
   }
 
@@ -684,6 +705,198 @@ async function serveStatic(pathname: string): Promise<Response> {
 }
 
 /* ------------------------------------------------------------------ */
+/*  HTTP API                                                           */
+/* ------------------------------------------------------------------ */
+
+const API_HEADERS: Record<string, string> = {
+  ...SECURITY_HEADERS,
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
+  "Access-Control-Allow-Headers": "Authorization, Content-Type, Client-Id, X-Relay-Client, X-Relay-Key",
+  "Cache-Control": "no-store",
+};
+
+function apiJson(data: unknown, status = 200): Response {
+  return Response.json(data, { status, headers: API_HEADERS });
+}
+
+function apiError(err: unknown): Response {
+  if (err instanceof AccountError) {
+    return apiJson({ error: err.message, code: err.code }, err.status);
+  }
+  return apiJson({ error: "Something went wrong.", code: "server_error" }, 500);
+}
+
+function publicUser(user: User) {
+  return {
+    id: user.id,
+    username: user.username,
+    displayName: user.displayName,
+    role: user.role,
+    accessCode: user.accessCode,
+    theme: user.theme,
+  };
+}
+
+function httpAuth(request: Request): { master: boolean; user: User | null } {
+  const authHeader = request.headers.get("authorization") ?? "";
+  let code = authHeader.toLowerCase().startsWith("bearer ")
+    ? authHeader.slice(7).trim()
+    : "";
+  if (!code) code = (request.headers.get("x-relay-key") ?? "").trim();
+  if (!code) return { master: false, user: null };
+  if (safeEqual(normalizeKey(code), ACCESS_KEY)) {
+    return { master: true, user: null };
+  }
+  return { master: false, user: store.findUserByAccessCode(code) };
+}
+
+async function readJsonBody(request: Request): Promise<Record<string, unknown>> {
+  try {
+    const value = await request.json();
+    if (value && typeof value === "object") return value as Record<string, unknown>;
+  } catch {
+    // Treat a missing or invalid body as an empty object.
+  }
+  return {};
+}
+
+async function handleApi(request: Request, url: URL, ip: string): Promise<Response> {
+  if (request.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: API_HEADERS });
+  }
+
+  if (isRateLimited(ip)) {
+    return apiJson(
+      { error: "Too many attempts. Try again later.", code: "rate_limited" },
+      429,
+    );
+  }
+
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+  const auth = httpAuth(request);
+  if (!auth.master && !auth.user) {
+    recordAuthFailure(ip);
+    return apiError(
+      new AccountError(401, "unauthorized", "Access code not accepted."),
+    );
+  }
+  authFailures.delete(ip);
+  const isOwner = auth.master || auth.user?.role === "owner";
+
+  if (path === "/api/me" && request.method === "GET") {
+    if (!auth.master && !auth.user) {
+      return apiError(new AccountError(401, "unauthorized", "Access code not accepted."));
+    }
+    return apiJson({
+      user: auth.user ? publicUser(auth.user) : null,
+      isOwner,
+      themes: THEMES,
+    });
+  }
+
+  if (path === "/api/me/theme" && (request.method === "PUT" || request.method === "POST")) {
+    if (!auth.user) {
+      return apiError(new AccountError(401, "unauthorized", "Sign in with a personal access code first."));
+    }
+    try {
+      const body = await readJsonBody(request);
+      const updated = store.setUserTheme(auth.user.id, body.theme);
+      return apiJson({ user: publicUser(updated) });
+    } catch (err) {
+      return apiError(err);
+    }
+  }
+
+  if (path === "/api/me/access-code" && request.method === "POST") {
+    if (!auth.user) {
+      return apiError(new AccountError(401, "unauthorized", "Sign in with a personal access code first."));
+    }
+    try {
+      const body = await readJsonBody(request);
+      const next = body.accessCode ?? body.code;
+      const updated = store.changeOwnAccessCode(auth.user.id, typeof next === "string" ? next : "");
+      // Keep only the tab that made this change connected; it immediately
+      // reconnects with the new code. Every other socket is signed out.
+      const currentClient =
+        request.headers.get("x-relay-client") ??
+        request.headers.get("client-id") ??
+        undefined;
+      disconnectUser(updated.id, currentClient);
+      return apiJson({ user: publicUser(updated) });
+    } catch (err) {
+      return apiError(err);
+    }
+  }
+
+  if (path === "/api/pair" && request.method === "POST") {
+    if (!auth.user) {
+      return apiError(
+        new AccountError(401, "unauthorized", "Enter your personal access code to pair a PC."),
+      );
+    }
+    try {
+      const body = await readJsonBody(request);
+      const code = typeof body.code === "string" ? body.code : "";
+      const device = store.redeemHostCode(code, auth.user.id);
+      broadcastDevices();
+      const entry = agents.get(device.id);
+      return apiJson({
+        ok: true,
+        device: storedDevice(device.id, device.info, Boolean(entry), entry?.busy ?? false),
+      });
+    } catch (err) {
+      return apiError(err);
+    }
+  }
+
+  if (path === "/api/users" && request.method === "GET") {
+    if (!isOwner) {
+      return apiError(new AccountError(403, "forbidden", "Only the owner can manage access codes."));
+    }
+    return apiJson({ users: store.listAllUsers().map(publicUser) });
+  }
+
+  if (path === "/api/users" && request.method === "POST") {
+    if (!isOwner) {
+      return apiError(new AccountError(403, "forbidden", "Only the owner can add users."));
+    }
+    try {
+      const body = await readJsonBody(request);
+      const created = await store.createAccessUser({
+        username: typeof body.username === "string" ? body.username : undefined,
+        displayName: typeof body.displayName === "string" ? body.displayName : undefined,
+        accessCode: typeof body.accessCode === "string" ? body.accessCode : undefined,
+      });
+      return apiJson({ user: publicUser(created) }, 201);
+    } catch (err) {
+      return apiError(err);
+    }
+  }
+
+  const codeMatch = path.match(/^\/api\/users\/([^/]+)\/access-code$/);
+  if (codeMatch && (request.method === "POST" || request.method === "PUT")) {
+    if (!isOwner) {
+      return apiError(new AccountError(403, "forbidden", "Only the owner can change other access codes."));
+    }
+    try {
+      const body = await readJsonBody(request);
+      const next = body.accessCode ?? body.code;
+      const updated = store.setAccessCode(
+        decodeURIComponent(codeMatch[1]),
+        typeof next === "string" ? next : "",
+      );
+      disconnectUser(updated.id);
+      return apiJson({ user: publicUser(updated) });
+    } catch (err) {
+      return apiError(err);
+    }
+  }
+
+  return apiJson({ error: "Not found.", code: "not_found" }, 404);
+}
+
+/* ------------------------------------------------------------------ */
 /*  Server                                                             */
 /* ------------------------------------------------------------------ */
 
@@ -693,10 +906,14 @@ const server = Bun.serve<WSData>({
   maxRequestBodySize: 1024 * 1024,
   async fetch(request, serverInstance) {
     const url = new URL(request.url);
+    const forwarded =
+      request.headers.get("cf-connecting-ip")?.trim() ||
+      request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+      "";
+    const ip =
+      forwarded || serverInstance.requestIP(request)?.address || "unknown";
 
     if (url.pathname === "/ws") {
-      const ip =
-        serverInstance.requestIP(request)?.address ?? "unknown";
 
       if (isRateLimited(ip)) {
         return new Response("Too many attempts. Try again later.", {
@@ -710,8 +927,19 @@ const server = Bun.serve<WSData>({
         return new Response("Unknown role.", { status: 400 });
       }
 
-      const providedKey = normalizeKey(url.searchParams.get("key"));
-      const authed = safeEqual(providedKey, ACCESS_KEY);
+      const rawKey = url.searchParams.get("key") ?? "";
+      const providedKey = normalizeKey(rawKey);
+      let authed = safeEqual(providedKey, ACCESS_KEY);
+      let authKind: AuthKind = "legacy";
+      let userId: string | null = null;
+      if (!authed && roleParam === "web") {
+        const user = store.findUserByAccessCode(rawKey);
+        if (user) {
+          authed = true;
+          authKind = "user";
+          userId = user.id;
+        }
+      }
       if (authed) authFailures.delete(ip);
       else recordAuthFailure(ip);
 
@@ -719,8 +947,8 @@ const server = Bun.serve<WSData>({
         role: roleParam,
         id: randomUUID(),
         authed,
-        authKind: "legacy",
-        userId: null,
+        authKind,
+        userId,
         deviceId: null,
         deviceToken: null,
       };
@@ -729,30 +957,36 @@ const server = Bun.serve<WSData>({
       return new Response("WebSocket upgrade failed.", { status: 400 });
     }
 
-    if (url.pathname === "/api/health") {
-      const headers = {
-        ...SECURITY_HEADERS,
-        "Access-Control-Allow-Origin": "*",
-        "Cache-Control": "no-store",
-      };
-      if (request.method === "OPTIONS") {
-        return new Response(null, {
-          status: 204,
-          headers: {
-            ...headers,
-            "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
-            "Access-Control-Allow-Headers": "Cache-Control",
+    if (url.pathname.startsWith("/api/")) {
+      if (url.pathname === "/api/health") {
+        if (request.method === "OPTIONS") {
+          return new Response(null, {
+            status: 204,
+            headers: {
+              ...SECURITY_HEADERS,
+              "Access-Control-Allow-Origin": "*",
+              "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+              "Access-Control-Allow-Headers": "Cache-Control",
+              "Cache-Control": "no-store",
+            },
+          });
+        }
+        return Response.json(
+          {
+            ok: true,
+            version: VERSION,
+            devicesOnline: agents.size,
           },
-        });
+          {
+            headers: {
+              ...SECURITY_HEADERS,
+              "Access-Control-Allow-Origin": "*",
+              "Cache-Control": "no-store",
+            },
+          },
+        );
       }
-      return Response.json(
-        {
-          ok: true,
-          version: VERSION,
-          devicesOnline: agents.size,
-        },
-        { headers },
-      );
+      return handleApi(request, url, ip);
     }
 
     if (request.method !== "GET" && request.method !== "HEAD") {
@@ -805,14 +1039,17 @@ const server = Bun.serve<WSData>({
 
       if (ws.data.role === "web") {
         webClients.set(ws.data.id, ws);
+        const user = ws.data.userId ? store.getUser(ws.data.userId) : null;
         safeSend(
           ws,
           JSON.stringify({
             type: "welcome",
             clientId: ws.data.id,
             iceServers,
-            devices: listDevices(),
+            devices: devicesForClient(ws),
             version: VERSION,
+            user: user ? publicUser(user) : null,
+            isOwner: ws.data.authKind === "legacy" || user?.role === "owner",
           }),
         );
       } else {

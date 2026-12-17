@@ -1,13 +1,24 @@
-import { Lock, MonitorPlay, MousePointer2, Plus, ShieldCheck, X } from "lucide-react";
+import {
+  Lock,
+  MonitorPlay,
+  MousePointer2,
+  Palette,
+  Plus,
+  ShieldCheck,
+  X,
+} from "lucide-react";
 import { useState } from "react";
 import { padCount } from "../lib/format";
 import { relayAgentExtraArgs, relayHttpUrl } from "../lib/relay";
 import type { RelayMode } from "../lib/relay";
-import type { Device } from "../types";
+import type { Device, ThemeId, UserInfo } from "../types";
+import { AccessCodesPanel } from "./AccessCodesPanel";
 import { Brand } from "./Brand";
 import { DeviceCard } from "./DeviceCard";
 import { ModeTabs } from "./ModeTabs";
+import { PairingPanel } from "./PairingPanel";
 import { SetupPanel } from "./SetupPanel";
+import { ThemePicker } from "./ThemePicker";
 
 const FEATURES = [
   {
@@ -20,28 +31,42 @@ const FEATURES = [
     number: "02",
     icon: MousePointer2,
     title: "Full control",
-    text: "Mouse, keyboard and scroll work out of the box. Switch to Game mode for pointer lock.",
+    text: "Mouse, keyboard, touch gamepad and physical controllers work out of the box.",
   },
   {
     number: "03",
     icon: ShieldCheck,
     title: "Private by default",
-    text: "Your access key guards the relay. Media is encrypted between this browser and your PC.",
+    text: "Every user has a personal access code. Host PCs only accept people you pair with a code.",
   },
 ];
 
 type DashboardProps = {
   devices: Device[];
+  accessKey: string;
   mode: RelayMode;
+  theme: ThemeId;
+  user: UserInfo | null;
+  isOwner: boolean;
+  clientId: string;
   onModeChange: (mode: RelayMode) => void;
+  onThemeChange: (theme: ThemeId) => void;
+  onOwnCodeChanged: (code: string) => void;
   onConnect: (device: Device) => void;
   onLock: () => void;
 };
 
 export function Dashboard({
   devices,
+  accessKey,
   mode,
+  theme,
+  user,
+  isOwner,
+  clientId,
   onModeChange,
+  onThemeChange,
+  onOwnCodeChanged,
   onConnect,
   onLock,
 }: DashboardProps) {
@@ -68,6 +93,13 @@ export function Dashboard({
             <span className="pulse-dot" />
             Relay online
           </span>
+          {user ? (
+            <span className="user-pill" title={`Signed in as ${user.displayName}`}>
+              {user.displayName}
+            </span>
+          ) : isOwner ? (
+            <span className="user-pill">Owner</span>
+          ) : null}
           <button
             type="button"
             className="btn btn--ghost btn--sm topbar__lock"
@@ -90,8 +122,8 @@ export function Dashboard({
               Your rig, <em>within reach.</em>
             </h1>
             <p className="hero__lede">
-              Pick a computer and open it in your browser. Mouse, keyboard and
-              game controls are ready when you are.
+              Pick a computer and open it in your browser. Mouse, keyboard,
+              touch controls and physical controllers are ready when you are.
             </p>
           </div>
 
@@ -117,12 +149,16 @@ export function Dashboard({
           </div>
         </section>
 
-        <section id="computers" className="computers" aria-labelledby="computers-title">
+        <section
+          id="computers"
+          className="computers"
+          aria-labelledby="computers-title"
+        >
           <div className="section-head">
             <div>
               <p className="mono-label">Your computers</p>
               <h2 id="computers-title">
-                {hasDevices ? "Choose a screen" : "No computers online yet"}
+                {hasDevices ? "Choose a screen" : "No computers paired yet"}
               </h2>
             </div>
             {hasDevices ? (
@@ -156,7 +192,7 @@ export function Dashboard({
                     <Plus size={20} />
                   </span>
                   <strong>Add another PC</strong>
-                  <span>Run the host agent on a second machine.</span>
+                  <span>Run Relay Agent on another machine and pair its code.</span>
                 </button>
               ) : null}
             </div>
@@ -165,6 +201,41 @@ export function Dashboard({
           {setupVisible ? (
             <SetupPanel serverUrl={agentServerUrl} extraArgs={agentExtraArgs} />
           ) : null}
+        </section>
+
+        <section className="prefs" aria-label="Pairing, appearance and access">
+          <div className="prefs__grid">
+            <PairingPanel
+              accessKey={accessKey}
+              user={user}
+              mode={mode}
+              onConnect={onConnect}
+            />
+            <section className="panel theme-panel" aria-labelledby="theme-title">
+              <div className="panel__head">
+                <div>
+                  <p className="mono-label">Appearance</p>
+                  <h2 id="theme-title">Pick your theme</h2>
+                </div>
+                <span className="panel__icon">
+                  <Palette size={18} />
+                </span>
+              </div>
+              <p className="panel__lede">
+                Each person can choose how Relay looks. Your choice is saved
+                for your access code on this browser and on your account.
+              </p>
+              <ThemePicker theme={theme} onChange={onThemeChange} />
+            </section>
+          </div>
+
+          <AccessCodesPanel
+            accessKey={accessKey}
+            user={user}
+            isOwner={isOwner}
+            clientId={clientId}
+            onOwnCodeChanged={onOwnCodeChanged}
+          />
         </section>
 
         <section className="features" aria-label="How Relay works">

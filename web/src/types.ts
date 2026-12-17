@@ -3,6 +3,17 @@ export type ScreenSize = {
   height: number;
 };
 
+export type ThemeId = "sky" | "midnight" | "forest" | "sunset";
+
+export type UserInfo = {
+  id: string;
+  username: string;
+  displayName: string;
+  role: "owner" | "member";
+  accessCode: string;
+  theme: ThemeId;
+};
+
 export type Device = {
   id: string;
   name: string;
@@ -17,6 +28,7 @@ export type Device = {
   stream: ScreenSize & { fps: number };
   online: boolean;
   busy: boolean;
+  permission?: "owner" | "control" | "view";
 };
 
 export type ConnectionStatus =

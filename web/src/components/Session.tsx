@@ -23,6 +23,12 @@ import type {
   SignalListener,
 } from "../types";
 import { isRemoteKeyboardTarget, virtualKey } from "../lib/keyboard";
+import {
+  EMPTY_GAMEPAD_STATE,
+  diffGamepad,
+  readGamepad,
+  type GamepadState,
+} from "../lib/gamepad";
 import { attachSoftKeyboard, resetTextInput } from "../lib/softKeyboard";
 import { GamingControls } from "./GamingControls";
 
@@ -142,6 +148,8 @@ export function Session({
   const [gamingOpen, setGamingOpen] = useState(false);
   const [editableFocused, setEditableFocused] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [gamepadCount, setGamepadCount] = useState(0);
+  const gamepadStateRef = useRef<GamepadState>(EMPTY_GAMEPAD_STATE);
   const textInputRef = useRef<HTMLInputElement>(null);
   const probeSeqRef = useRef(0);
   const pendingProbeRef = useRef<{
@@ -809,6 +817,66 @@ export function Session({
       releaseAllControls();
     };
   }, [phase, sendControl, releaseAllControls]);
+
+  // Physical controllers: poll the browser Gamepad API while the session is
+  // live and send only changes to the host agent.
+  useEffect(() => {
+    if (phase !== "live") {
+      gamepadStateRef.current = EMPTY_GAMEPAD_STATE;
+      setGamepadCount(0);
+      return;
+    }
+    if (
+      typeof navigator === "undefined" ||
+      typeof navigator.getGamepads !== "function"
+    ) {
+      return;
+    }
+
+    let stopped = false;
+    let frame = 0;
+    let lastCount = -1;
+    const poll = () => {
+      if (stopped) return;
+      let pads: Gamepad[] = [];
+      try {
+        pads = Array.from(navigator.getGamepads()).filter(
+          (pad): pad is Gamepad => Boolean(pad && pad.connected),
+        );
+      } catch {
+        pads = [];
+      }
+      if (pads.length !== lastCount) {
+        lastCount = pads.length;
+        setGamepadCount(pads.length);
+      }
+      const pad = pads.find((item) => item.mapping === "standard") ?? pads[0] ?? null;
+      const next = readGamepad(pad);
+      const { state, messages } = diffGamepad(gamepadStateRef.current, next);
+      gamepadStateRef.current = state;
+      for (const message of messages) {
+        sendControl(message as unknown as Record<string, unknown>);
+      }
+      frame = requestAnimationFrame(poll);
+    };
+    const wake = () => {
+      // The next poll picks up newly connected controllers.
+    };
+    window.addEventListener("gamepadconnected", wake);
+    window.addEventListener("gamepaddisconnected", wake);
+    frame = requestAnimationFrame(poll);
+
+    return () => {
+      stopped = true;
+      cancelAnimationFrame(frame);
+      window.removeEventListener("gamepadconnected", wake);
+      window.removeEventListener("gamepaddisconnected", wake);
+      if (gamepadStateRef.current.connected) {
+        sendControl({ t: "gp", k: "release" });
+      }
+      gamepadStateRef.current = EMPTY_GAMEPAD_STATE;
+    };
+  }, [phase, sendControl]);
 
   // Mouse button release is caught on the window, so dragging outside the
   // stage still releases the button on the host.
@@ -1487,6 +1555,15 @@ export function Session({
         </div>
 
         <div className="bar__controls">
+          {gamepadCount > 0 ? (
+            <span
+              className="pad-chip"
+              title={`${gamepadCount} physical controller${gamepadCount === 1 ? "" : "s"} connected`}
+            >
+              <Gamepad2 size={14} />
+              <span>{gamepadCount}</span>
+            </span>
+          ) : null}
           <div className="seg" role="group" aria-label="Mouse mode">
             <button
               type="button"

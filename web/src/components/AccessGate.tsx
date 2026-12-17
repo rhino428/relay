@@ -14,16 +14,19 @@ import {
 import { useState } from "react";
 import type { FormEvent } from "react";
 import type { RelayMode } from "../lib/relay";
-import type { ConnectionStatus } from "../types";
+import type { ConnectionStatus, ThemeId } from "../types";
 import { Brand } from "./Brand";
 import { ModeTabs } from "./ModeTabs";
+import { ThemePicker } from "./ThemePicker";
 
 type AccessGateProps = {
   initialKey: string;
   status: ConnectionStatus;
   notice: string | null;
   mode: RelayMode;
+  theme: ThemeId;
   onModeChange: (mode: RelayMode) => void;
+  onThemeChange: (theme: ThemeId) => void;
   onSubmit: (key: string) => void;
   onClearNotice: () => void;
 };
@@ -33,7 +36,9 @@ export function AccessGate({
   status,
   notice,
   mode,
+  theme,
   onModeChange,
+  onThemeChange,
   onSubmit,
   onClearNotice,
 }: AccessGateProps) {
@@ -88,7 +93,7 @@ export function AccessGate({
               </span>
               <span className="diagram__copy">
                 <strong>Home PC</strong>
-                <small>Host agent</small>
+                <small>Pairing code host</small>
               </span>
             </div>
             <div className="diagram__wire">
@@ -115,19 +120,20 @@ export function AccessGate({
               className="access-card__modes"
             />
             <div className="access-card__top">
-              <span className="mono-label">Access key</span>
+              <span className="mono-label">Personal access code</span>
               <span className="access-card__lock">
                 <LockKeyhole size={16} />
               </span>
             </div>
-            <h2>Connect to your PC</h2>
+            <h2>Connect with your code</h2>
             <p className="access-card__intro">
-              Enter the access key from your Relay agent setup. You only need
-              to do this once on this browser.
+              Enter your own access code from the Relay owner. Nobody can open
+              a PC without a valid code. You only need to do this once on this
+              browser.
             </p>
 
             <label className="field-label" htmlFor="access-key">
-              Access key
+              Access code
             </label>
             <div className={`key-field${notice ? " has-error" : ""}`}>
               <KeyRound size={17} className="key-field__icon" />
@@ -140,9 +146,9 @@ export function AccessGate({
                   setValue(event.target.value);
                   if (notice) onClearNotice();
                 }}
-                placeholder="XXXX-XXXX"
+                placeholder="theo123"
                 autoComplete="off"
-                autoCapitalize="characters"
+                autoCapitalize="none"
                 autoCorrect="off"
                 spellCheck={false}
                 maxLength={128}
@@ -152,8 +158,8 @@ export function AccessGate({
                 type="button"
                 className="key-field__toggle"
                 onClick={() => setShowKey((current) => !current)}
-                aria-label={showKey ? "Hide access key" : "Show access key"}
-                title={showKey ? "Hide key" : "Show key"}
+                aria-label={showKey ? "Hide access code" : "Show access code"}
+                title={showKey ? "Hide code" : "Show code"}
               >
                 {showKey ? <EyeOff size={17} /> : <Eye size={17} />}
               </button>
@@ -188,7 +194,7 @@ export function AccessGate({
                 <CircleAlert size={15} />
                 <span>
                   The relay server is online, but it closed the link. Check your
-                  access key, then try again.
+                  access code, then try again.
                 </span>
               </p>
             ) : null}
@@ -211,10 +217,15 @@ export function AccessGate({
               )}
             </button>
 
+            <div className="access-card__theme">
+              <span className="mono-label">Theme</span>
+              <ThemePicker theme={theme} onChange={onThemeChange} compact />
+            </div>
+
             <p className="access-card__foot">
               <ShieldCheck size={15} />
               <span>
-                Your key stays in this browser. Media is encrypted between this
+                Your code stays in this browser. Media is encrypted between this
                 browser and your PC.
               </span>
             </p>
@@ -225,7 +236,7 @@ export function AccessGate({
       <footer className="gate__footer">
         <span>RELAY v0.1</span>
         <span className="gate__footer-mid">YOUR MACHINE · YOUR RULES</span>
-        <span>MOUSE · KEYBOARD · VIDEO</span>
+        <span>MOUSE · KEYBOARD · CONTROLLERS</span>
       </footer>
     </div>
   );

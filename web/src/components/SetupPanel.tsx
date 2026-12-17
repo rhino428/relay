@@ -19,18 +19,20 @@ export function SetupPanel({ serverUrl, extraArgs = "" }: SetupPanelProps) {
           Bring your PC online
         </h3>
         <p className="setup__lede">
-          Run the host agent on the computer you want to reach. It stays quiet
-          until you connect from this page.
+          Run Relay Agent on the host computer. It shows a pairing code in its
+          window. Enter that code in the Pair a home PC panel below to control
+          it.
         </p>
 
         <ol className="steps">
           <li className="step">
             <span className="step__num">1</span>
             <div className="step__content">
-              <h4 className="step__title">Install the host agent</h4>
+              <h4 className="step__title">Run Relay Agent on the host PC</h4>
               <p className="step__text">
-                On your home PC, from the Relay folder. You need Python 3.10 or
-                newer.
+                On Windows, open <code>release\Relay-Agent.exe</code>. From
+                source, install the Python requirements (Python 3.10 or newer)
+                and run the agent.
               </p>
               <div className="code-block">
                 <code>{INSTALL_COMMAND}</code>
@@ -42,10 +44,11 @@ export function SetupPanel({ serverUrl, extraArgs = "" }: SetupPanelProps) {
           <li className="step">
             <span className="step__num">2</span>
             <div className="step__content">
-              <h4 className="step__title">Start it and enter your access key</h4>
+              <h4 className="step__title">Start it and find the pairing code</h4>
               <p className="step__text">
-                The agent asks for the key from your relay server, then comes
-                online.
+                The agent connects with the relay key and shows a pairing code.
+                Use N + Enter in its window for a new code, or S + Enter to stop
+                the current browser session.
               </p>
               <div className="code-block">
                 <code>{runCommand}</code>
@@ -57,10 +60,10 @@ export function SetupPanel({ serverUrl, extraArgs = "" }: SetupPanelProps) {
           <li className="step">
             <span className="step__num">3</span>
             <div className="step__content">
-              <h4 className="step__title">Return to this page</h4>
+              <h4 className="step__title">Pair it from this page</h4>
               <p className="step__text">
-                Your PC appears here by itself. Press Connect to open it in
-                your browser.
+                Sign in with your personal access code, enter the pairing code
+                in the Pair a home PC panel, then press Connect.
               </p>
             </div>
           </li>
@@ -87,7 +90,7 @@ export function SetupPanel({ serverUrl, extraArgs = "" }: SetupPanelProps) {
             </span>
           </div>
           <div>
-            <span className="t-dim">Access key:</span>{" "}
+            <span className="t-dim">Relay key:</span>{" "}
             <span className="t-dim">••••••••</span>
           </div>
           <div className="t-gap">
@@ -111,6 +114,13 @@ export function SetupPanel({ serverUrl, extraArgs = "" }: SetupPanelProps) {
           <div>
             <span className="t-label">[relay]</span> Connected to relay. PC is
             online.
+          </div>
+          <div>
+            <span className="t-label">[relay]</span> Pairing code&nbsp; ABCD-2345
+          </div>
+          <div>
+            <span className="t-label">[relay]</span> Enter this code on the Relay
+            website to pair this PC.
           </div>
           <div>
             <span className="t-label">[relay]</span> Waiting for a browser to

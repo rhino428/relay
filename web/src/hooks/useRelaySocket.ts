@@ -21,6 +21,7 @@ import type {
   IceServer,
   SignalData,
   SignalListener,
+  UserInfo,
 } from "../types";
 
 type ServerMessage = {
@@ -32,6 +33,9 @@ type ServerMessage = {
   data?: SignalData;
   target?: string;
   reason?: string;
+  user?: UserInfo | null;
+  isOwner?: boolean;
+  clientId?: string;
 };
 
 async function relayServerHealthy(mode: RelayMode): Promise<boolean> {
@@ -61,6 +65,9 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
   const [status, setStatus] = useState<ConnectionStatus>(key ? "connecting" : "idle");
   const [devices, setDevices] = useState<Device[]>([]);
   const [iceServers, setIceServers] = useState<IceServer[]>([]);
+  const [user, setUser] = useState<UserInfo | null>(null);
+  const [isOwner, setIsOwner] = useState(false);
+  const [clientId, setClientId] = useState("");
   const [generation, setGeneration] = useState(0);
 
   const wsRef = useRef<WebSocket | null>(null);
@@ -74,6 +81,9 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
       setStatus("idle");
       setDevices([]);
       setIceServers([]);
+      setUser(null);
+      setIsOwner(false);
+      setClientId("");
       return;
     }
 
@@ -288,6 +298,9 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
               Array.isArray(message.iceServers) ? message.iceServers : [],
             );
             setDevices(Array.isArray(message.devices) ? message.devices : []);
+            setUser(message.user && typeof message.user === "object" ? message.user : null);
+            setIsOwner(Boolean(message.isOwner));
+            setClientId(typeof message.clientId === "string" ? message.clientId : "");
             setStatus("connected");
             break;
           case "devices":
@@ -417,5 +430,15 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
     setGeneration((value) => value + 1);
   }, []);
 
-  return { status, devices, iceServers, subscribe, sendSignal, reconnect };
+  return {
+    status,
+    devices,
+    iceServers,
+    user,
+    isOwner,
+    clientId,
+    subscribe,
+    sendSignal,
+    reconnect,
+  };
 }

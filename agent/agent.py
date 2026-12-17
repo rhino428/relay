@@ -1207,6 +1207,9 @@ class RelayAgent:
         self._last_input_log = 0.0
         self._uia_warmed = False
         self._failed_connects = 0
+        self.pairing_code: Optional[str] = None
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._console_thread: Optional[threading.Thread] = None
 
     # -- networking ---------------------------------------------------------
 
@@ -1293,6 +1296,97 @@ class RelayAgent:
             return
         self._busy = busy
         await self.send_ws({"type": "presence", "busy": busy})
+
+    # -- host pairing and console controls ---------------------------------
+
+    def show_pairing_code(self, code: str) -> None:
+        value = code.strip()
+        if not value:
+            return
+        self.pairing_code = value
+        log("")
+        log("+----------------------------------------------+")
+        log(f"|  {self.name[:18]:<18} pairing code: {value:<8} |")
+        log("+----------------------------------------------+")
+        log("  Enter this code on the Relay website to pair this PC.")
+        log("  Type N + Enter for a new code (ends access for old pairings).")
+        log("  Type S + Enter to stop the active browser session.")
+        log("")
+
+    async def _send_pairing_code_request(self) -> None:
+        if self.ntfy_mode:
+            log("Pairing codes need the Normal relay connection (ws).")
+            return
+        if self.ws is None:
+            log("Not connected to the relay yet. Try again in a moment.")
+            return
+        await self.send_ws({"type": "pairingCodeRequest"})
+
+    async def _stop_session_action(self) -> None:
+        if self.active_client is None:
+            log("No browser session is active.")
+        else:
+            log("Stopping the active browser session...")
+            await self.close_peer(notify=True, release_presence=True)
+        if not self.ntfy_mode and self.ws is not None:
+            await self.send_ws({"type": "stopSession"})
+
+    def _run_on_loop(self, coro: Any, fallback_message: str) -> None:
+        loop = self._loop
+        if loop is None or not loop.is_running():
+            log(fallback_message)
+            if hasattr(coro, "close"):
+                coro.close()
+            return
+        try:
+            asyncio.run_coroutine_threadsafe(coro, loop)
+        except Exception:
+            log(fallback_message)
+
+    def request_new_pairing_code(self) -> None:
+        self._run_on_loop(
+            self._send_pairing_code_request(),
+            "Not connected to the relay yet. Try again in a moment.",
+        )
+
+    def stop_session_from_console(self) -> None:
+        self._run_on_loop(
+            self._stop_session_action(),
+            "Not connected to the relay yet.",
+        )
+
+    def handle_console_command(self, raw: str) -> None:
+        command = raw.strip().lower()
+        if command in ("n", "new", "code"):
+            self.request_new_pairing_code()
+        elif command in ("s", "stop"):
+            self.stop_session_from_console()
+        elif command in ("?", "h", "help"):
+            log("Commands: N + Enter = new pairing code, S + Enter = stop session.")
+
+    def _console_loop(self) -> None:
+        stream = sys.stdin
+        if stream is None:
+            return
+        try:
+            while True:
+                line = stream.readline()
+                if line == "":
+                    break
+                self.handle_console_command(line)
+        except Exception:
+            return
+
+    def start_console(self) -> None:
+        if self._console_thread is not None:
+            return
+        thread = threading.Thread(
+            target=self._console_loop,
+            name="relay-console",
+            daemon=True,
+        )
+        self._console_thread = thread
+        thread.start()
 
     def send_client_event(self, payload: dict[str, Any]) -> None:
         if self.active_client is None:
@@ -1784,6 +1878,10 @@ class RelayAgent:
             servers = message.get("iceServers")
             if isinstance(servers, list):
                 self.ice_servers = [s for s in servers if isinstance(s, dict)]
+        elif kind == "pairingCode":
+            code = message.get("code")
+            if isinstance(code, str):
+                self.show_pairing_code(code)
         elif kind == "error":
             if message.get("code") == "unauthorized":
                 raise AuthError(
@@ -1825,6 +1923,8 @@ class RelayAgent:
                     )
 
     async def run(self) -> int:
+        self._loop = asyncio.get_running_loop()
+        self.start_console()
         log(f"Relay agent v{VERSION}")
         log(f"Device   {self.name}")
         system_line = (
@@ -1853,6 +1953,7 @@ class RelayAgent:
             )
         )
         log("Waiting for a browser to connect. Keep this window open. Press Ctrl+C to stop.")
+        log("Console: type N + Enter for a new pairing code, S + Enter to stop the session.")
 
         backoff = 2.0
         try:

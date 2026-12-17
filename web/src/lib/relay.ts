@@ -44,9 +44,18 @@ export const ntfyWsBase = ntfyHttp.replace(/^http/i, (scheme) =>
 
 export function relayHttpUrl(mode: RelayMode = buildRelayMode): string {
   if (isNtfyMode(mode)) return ntfyHttpBase;
-  return rawConfiguredRelay
-    ? withScheme(rawConfiguredRelay).replace(/\/+$/, "")
-    : "http://localhost:8787";
+  if (rawConfiguredRelay) return withScheme(rawConfiguredRelay).replace(/\/+$/, "");
+  if (
+    typeof window !== "undefined" &&
+    (window.location.protocol === "http:" || window.location.protocol === "https:")
+  ) {
+    return window.location.origin;
+  }
+  return "http://localhost:8787";
+}
+
+export function relayApiUrl(): string {
+  return relayHttpUrl("normal");
 }
 
 export function relayAgentExtraArgs(mode: RelayMode = buildRelayMode): string {

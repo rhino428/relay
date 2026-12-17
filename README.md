@@ -126,8 +126,37 @@ The website has two connection tabs at the top:
 - **Chromebook** — uses the free ntfy signaling service and a free TURN relay.
   Use it on school Wi-Fi and strict networks that block other servers.
 
-The page remembers the last tab. You can also link directly to a tab with
+The site opens on **Normal** by default. You can link directly to a tab with
 `?mode=normal` or `?mode=chromebook`.
+
+### Themes
+
+Every user can pick a theme: Sky, Midnight, Forest or Sunset. The choice is
+saved on your account and for your access code in this browser.
+
+### Personal access codes and host pairing
+
+- Every user has a personal access code. The test account **Theo** uses
+  `theo123`. Change it from the Access codes panel after you sign in.
+- On the host PC, start `release\Relay-Agent.exe` (or `python agent.py`). It
+  reads `RELAY_SERVER` and `RELAY_ACCESS_KEY` from `release\.env` beside the
+  exe (copy `release\.env.example` and set your values), then shows a pairing
+  code in its window.
+- On another PC, sign in with your personal access code, open **Pair a home
+  PC**, and enter the pairing code. The host then appears in your computer
+  list and you can press **Connect** to control it.
+- On the host PC window, type `N` + Enter to randomize the pairing code. This
+  also stops the active session and removes old pairings. Type `S` + Enter to
+  stop the active session without changing the code.
+- The relay owner signs in with the server access key to see the user list
+  and change or add personal access codes.
+
+### Physical controllers
+
+While a session is live, connect an Xbox-style controller and press a button.
+The browser sends its buttons and sticks to the host PC. Touch controls in the
+Gamepad panel stay available too. If the virtual Xbox driver is not installed,
+the host uses a keyboard and mouse fallback.
 
 - **Desktop mode** — the pointer moves to where you point, with clicks, right
   clicks, dragging and scrolling.

@@ -143,3 +143,99 @@ describe("device pairing and sharing", () => {
     );
   });
 });
+
+describe("personal access codes and themes", () => {
+  test("seeds Theo with theo123 and finds codes without case sensitivity", async () => {
+    const theo = await store.ensureSeedUser({
+      username: "theo",
+      displayName: "Theo",
+      accessCode: "theo123",
+    });
+    expect(theo.accessCode).toBe("theo123");
+    expect(store.findUserByAccessCode("theo123")?.id).toBe(theo.id);
+    expect(store.findUserByAccessCode("THEO123")?.id).toBe(theo.id);
+    expect(store.findUserByAccessCode("wrongcode")).toBeNull();
+
+    // Seeding again does not reset a code that was changed later.
+    store.setAccessCode(theo.id, "new-code-1");
+    const again = await store.ensureSeedUser({
+      username: "theo",
+      displayName: "Theo",
+      accessCode: "theo123",
+    });
+    expect(again.accessCode).toBe("new-code-1");
+    expect(store.findUserByAccessCode("theo123")).toBeNull();
+    expect(store.findUserByAccessCode("new-code-1")?.id).toBe(theo.id);
+  });
+
+  test("creates users, changes codes, and saves a theme per user", async () => {
+    const theo = await store.ensureSeedUser({
+      username: "theo",
+      displayName: "Theo",
+      accessCode: "theo123",
+    });
+    const bob = await store.createAccessUser({
+      displayName: "Bob",
+      username: "bob",
+      accessCode: "bob12345",
+    });
+    expect(store.findUserByAccessCode("bob12345")?.id).toBe(bob.id);
+    expect(store.listAllUsers().map((user) => user.username)).toEqual([
+      "theo",
+      "bob",
+    ]);
+
+    await expect(
+      store.createAccessUser({ displayName: "Copy", accessCode: "bob12345" }),
+    ).rejects.toMatchObject({ code: "access_code_taken" });
+    expect(() => store.changeOwnAccessCode(bob.id, "ab")).toThrow(AccountError);
+
+    const changed = store.changeOwnAccessCode(bob.id, "bob-new-1");
+    expect(changed.accessCode).toBe("bob-new-1");
+    expect(store.findUserByAccessCode("bob12345")).toBeNull();
+    expect(store.findUserByAccessCode("bob-new-1")?.id).toBe(bob.id);
+
+    expect(() => store.setUserTheme(theo.id, "neon")).toThrow(AccountError);
+    const themed = store.setUserTheme(theo.id, "midnight");
+    expect(themed.theme).toBe("midnight");
+    expect(store.getUser(theo.id)?.theme).toBe("midnight");
+    expect(store.getUser(bob.id)?.theme).toBe("sky");
+  });
+});
+
+describe("host pairing codes", () => {
+  test("a host code pairs a user and a new code revokes old pairings", async () => {
+    const theo = await store.ensureSeedUser({
+      username: "theo",
+      displayName: "Theo",
+      accessCode: "theo123",
+    });
+    const bob = await store.createAccessUser({
+      displayName: "Bob",
+      accessCode: "bob12345",
+    });
+    store.registerDevice({ deviceId: "pc-fin-123", info: { name: "fin" } });
+    const first = store.ensureHostCode("pc-fin-123");
+    expect(first).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+    expect(store.ensureHostCode("pc-fin-123")).toBe(first);
+
+    const paired = store.redeemHostCode(first, bob.id);
+    expect(paired.id).toBe("pc-fin-123");
+    expect(store.getDeviceAccess(bob.id, "pc-fin-123")).toBe("control");
+    expect(store.listDevicesForUser(bob.id).map((item) => item.id)).toEqual([
+      "pc-fin-123",
+    ]);
+    expect(store.getDeviceAccess(theo.id, "pc-fin-123")).toBeNull();
+
+    expect(() => store.redeemHostCode("ZZZZ-9999", bob.id)).toThrow(
+      AccountError,
+    );
+
+    const rotated = store.rotateHostCode("pc-fin-123");
+    expect(rotated).not.toBe(first);
+    expect(store.getDeviceAccess(bob.id, "pc-fin-123")).toBeNull();
+    expect(() => store.redeemHostCode(first, bob.id)).toThrow(AccountError);
+    expect(store.redeemHostCode(rotated, theo.id).id).toBe("pc-fin-123");
+    expect(store.getDeviceAccess(theo.id, "pc-fin-123")).toBe("control");
+  });
+});
