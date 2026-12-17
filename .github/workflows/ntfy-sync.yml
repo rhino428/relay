@@ -1,25 +1,17 @@
-name: Sync ntfy relay and deploy Pages
+name: Sync ntfy relay
 
 on:
   push:
     paths:
       - .github/workflows/ntfy-sync.yml
+  workflow_dispatch:
 
 permissions:
   contents: write
-  pages: write
-  id-token: write
-
-concurrency:
-  group: pages
-  cancel-in-progress: true
 
 jobs:
   sync:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,19 +27,3 @@ jobs:
           git add -A
           git commit -m "Add ntfy relay transport for restricted networks"
           git push origin HEAD:main
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
-      - run: bun install
-      - name: Build site
-        run: bun run build
-        env:
-          VITE_BASE: /relay/
-          VITE_RELAY_MODE: ntfy
-          VITE_NTFY_URL: https://ntfy.envs.net
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: dist
-      - id: deployment
-        uses: actions/deploy-pages@v4
