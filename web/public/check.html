@@ -12,8 +12,8 @@
       p { color: #a9b4bf; line-height: 1.45; margin: 0 0 14px; }
       button, a.btn { display: inline-block; background: #3b82f6; color: white; border: 0; border-radius: 8px; padding: 10px 14px; font-size: 15px; font-weight: 600; cursor: pointer; text-decoration: none; }
       button:disabled { opacity: 0.6; cursor: default; }
-      #summary { width: 100%; min-height: 110px; margin-top: 14px; box-sizing: border-box; background: #11161c; color: #dbe4ec; border: 1px solid #26303a; border-radius: 8px; padding: 10px; font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
-      .row { display: flex; justify-content: space-between; gap: 16px; padding: 9px 0; border-bottom: 1px solid #1c242c; font-size: 14px; }
+      #summary { width: 100%; min-height: 130px; margin-top: 14px; box-sizing: border-box; background: #11161c; color: #dbe4ec; border: 1px solid #26303a; border-radius: 8px; padding: 10px; font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
+      .row { display: flex; justify-content: space-between; gap: 16px; padding: 8px 0; border-bottom: 1px solid #1c242c; font-size: 14px; }
       .host { overflow-wrap: anywhere; color: #c8d3dd; }
       .ok { color: #4ade80; font-weight: 700; white-space: nowrap; }
       .bad { color: #f87171; font-weight: 700; white-space: nowrap; }
@@ -24,31 +24,34 @@
   <body>
     <main>
       <h1>Relay host check</h1>
-      <p>This test loads a known file or health reply from each service. A school block page cannot fake these results. Wait for all tests to finish, then copy the results and send them back.</p>
+      <p>This test checks real files, cross-site publishing, and live WebSocket links. Wait for all tests to finish, then copy the results and send them back.</p>
       <div class="links">
         <button id="run" type="button">Run test again</button>
-        <a class="btn" href="https://relay-rhino428.onrender.com/api/health" target="_blank" rel="noreferrer">Open Render app link</a>
+        <a class="btn" href="https://rhino428.github.io/relay/" target="_blank" rel="noreferrer">Open Relay app</a>
       </div>
       <div id="rows"></div>
       <textarea id="summary" readonly aria-label="Test results"></textarea>
     </main>
     <script>
+      const probeId = Math.random().toString(36).slice(2, 10);
       const targets = [
         { name: "GitHub Pages image", url: "https://rhino428.github.io/relay/icons/icon-192.png", mode: "image" },
         { name: "Google image", url: "https://www.google.com/favicon.ico", mode: "image" },
         { name: "Render image", url: "https://render.com/icon.svg", mode: "image" },
         { name: "Vercel image", url: "https://vercel.com/favicon.ico", mode: "image" },
         { name: "Netlify image", url: "https://www.netlify.com/favicon.ico", mode: "image" },
-        { name: "Deno image", url: "https://deno.com/favicon.ico", mode: "image" },
         { name: "Railway image", url: "https://railway.com/favicon.ico", mode: "image" },
         { name: "Fly.io image", url: "https://fly.io/favicon.ico", mode: "image" },
         { name: "Heroku image", url: "https://www.heroku.com/favicon.ico", mode: "image" },
-        { name: "GitHub image", url: "https://github.com/favicon.ico", mode: "image" },
-        { name: "ntfy health (CORS)", url: "https://ntfy.sh/v1/health", mode: "cors" },
-        { name: "ntfy WebSocket", url: "wss://ntfy.sh/relay-host-check/ws", mode: "ws" },
-        { name: "EMQX MQTT WebSocket", url: "wss://broker.emqx.io:8084/mqtt", mode: "ws", protocols: ["mqtt"] },
-        { name: "HiveMQ MQTT WebSocket", url: "wss://broker.hivemq.com:8884/mqtt", mode: "ws", protocols: ["mqtt"] },
-        { name: "trycloudflare (CORS)", url: "https://boots-guests-milton-graduated.trycloudflare.com/api/health", mode: "cors" },
+        { name: "ntfy.envs.net publish", url: "https://ntfy.envs.net", mode: "publish" },
+        { name: "ntfy.envs.net WebSocket", url: "wss://ntfy.envs.net/relay-probe-" + probeId + "/ws", mode: "ws" },
+        { name: "ntfy.adminforge.de publish", url: "https://ntfy.adminforge.de", mode: "publish" },
+        { name: "ntfy.adminforge.de WebSocket", url: "wss://ntfy.adminforge.de/relay-probe-" + probeId + "/ws", mode: "ws" },
+        { name: "ntfy.dentman.jp publish", url: "https://ntfy.dentman.jp", mode: "publish" },
+        { name: "ntfy.dentman.jp WebSocket", url: "wss://ntfy.dentman.jp/relay-probe-" + probeId + "/ws", mode: "ws" },
+        { name: "ntf-ai.app publish", url: "https://ntf-ai.app", mode: "publish" },
+        { name: "ntf-ai.app WebSocket", url: "wss://ntf-ai.app/relay-probe-" + probeId + "/ws", mode: "ws" },
+        { name: "Relay tunnel WebSocket", url: "wss://boots-guests-milton-graduated.trycloudflare.com/ws?role=web&key=WRONGKEY", mode: "ws" },
       ];
       const rows = document.getElementById("rows");
       const summary = document.getElementById("summary");
@@ -62,21 +65,30 @@
           img.src = url;
         });
       }
-      async function probeCors(url) {
+      async function probePublish(base) {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 6000);
+        const timer = setTimeout(() => controller.abort(), 7000);
         try {
-          const response = await fetch(url, { mode: "cors", cache: "no-store", signal: controller.signal });
-          return response.ok;
+          const response = await fetch(base + "/relay-probe-" + probeId, {
+            method: "POST",
+            mode: "cors",
+            cache: "no-store",
+            headers: { "Content-Type": "text/plain" },
+            body: "check-" + probeId,
+            signal: controller.signal,
+          });
+          if (!response.ok) return false;
+          const data = await response.json();
+          return data && data.event === "message";
         } catch { return false; } finally { clearTimeout(timer); }
       }
-      function probeWs(url, protocols) {
+      function probeWs(url) {
         return new Promise((resolve) => {
           let done = false;
           let ws;
-          const timer = setTimeout(() => finish(false), 6000);
+          const timer = setTimeout(() => finish(false), 7000);
           const finish = (ok) => { if (done) return; done = true; clearTimeout(timer); try { ws.close(); } catch {} resolve(ok); };
-          try { ws = protocols ? new WebSocket(url, protocols) : new WebSocket(url); } catch { resolve(false); return; }
+          try { ws = new WebSocket(url); } catch { resolve(false); return; }
           ws.onopen = () => finish(true);
           ws.onerror = () => finish(false);
           ws.onclose = () => finish(false);
@@ -84,8 +96,8 @@
       }
       async function probe(target) {
         if (target.mode === "image") return probeImage(target.url);
-        if (target.mode === "cors") return probeCors(target.url);
-        return probeWs(target.url, target.protocols);
+        if (target.mode === "publish") return probePublish(target.url);
+        return probeWs(target.url);
       }
       async function run() {
         runButton.disabled = true;
@@ -97,7 +109,7 @@
           row.className = "row";
           const left = document.createElement("span");
           left.className = "host";
-          left.textContent = `${item.name} — ${item.url}`;
+          left.textContent = item.name + " — " + item.url;
           const right = document.createElement("span");
           right.className = "pending";
           right.textContent = "testing...";
@@ -111,7 +123,7 @@
           elements[index].className = ok ? "ok" : "bad";
           elements[index].textContent = ok ? "ALLOWED" : "BLOCKED";
         }));
-        summary.value = results.map((item) => `${item.state === "allowed" ? "OK     " : "BLOCKED"} ${item.url}`).join("\n");
+        summary.value = results.map((item) => (item.state === "allowed" ? "OK     " : "BLOCKED") + " " + item.url).join("\n");
         runButton.disabled = false;
       }
       runButton.addEventListener("click", run);
