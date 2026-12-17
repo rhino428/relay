@@ -146,7 +146,7 @@ export function AccessGate({
                   setValue(event.target.value);
                   if (notice) onClearNotice();
                 }}
-                placeholder="theo123"
+                placeholder="Enter your access code"
                 autoComplete="off"
                 autoCapitalize="none"
                 autoCorrect="off"

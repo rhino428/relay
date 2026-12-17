@@ -65,7 +65,8 @@ export function PairingPanel({
       </div>
       <p className="panel__lede">
         Open Relay Agent on the host PC. It shows a pairing code in its window.
-        Type that code here to get control of that PC.
+        Type that code here. Relay saves the PC for your access code, so you
+        only need to pair once.
       </p>
 
       {!user ? (
@@ -137,8 +138,8 @@ export function PairingPanel({
             <strong>Paired with {paired.name}</strong>
             <span>
               {paired.online
-                ? "This PC is online. Press Connect to control it."
-                : "The PC is saved to your list. It will appear online when Relay Agent is running."}
+                ? "This PC is online and saved to your access code. Press Connect to control it."
+                : "The PC is saved to your access code. It will appear online when Relay Agent is running."}
             </span>
           </div>
           {paired.online ? (

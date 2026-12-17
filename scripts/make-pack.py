@@ -35,7 +35,7 @@ def main() -> int:
             rel = path.relative_to(RELEASE)
             if rel.parts and rel.parts[0] == "data":
                 continue
-            if rel.name.startswith("Relay-Pack.zip"):
+            if rel.name.startswith("Relay-Pack.zip") or rel.name == "access-codes.txt":
                 continue
             archive.write(path, "Relay/" + rel.as_posix())
             count += 1

@@ -1,6 +1,6 @@
 import type { ServerWebSocket } from "bun";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, resolve, sep } from "node:path";
 import {
   AccountError,
@@ -52,12 +52,35 @@ const DIST_DIR =
 const VERSION = "0.1.0";
 const DATA_DIR =
   process.env.RELAY_DATA_DIR?.trim() || resolve(APP_DIR, "data");
+const ACCESS_CODES_FILE =
+  process.env.RELAY_ACCESS_CODES_FILE?.trim() ||
+  resolve(APP_DIR, "access-codes.txt");
 const store = new AccountsStore(resolve(DATA_DIR, "relay.sqlite"));
+
+// Keep a private text file on the server computer with each active user's
+// name above their personal access code.
+function writeAccessCodesFile(): void {
+  try {
+    const entries = store
+      .listAllUsers()
+      .filter((user) => !user.disabled)
+      .map((user) => `${user.displayName}\n${user.accessCode}`);
+    writeFileSync(
+      ACCESS_CODES_FILE,
+      entries.length ? `${entries.join("\n\n")}\n` : "",
+      { encoding: "utf-8", mode: 0o600 },
+    );
+  } catch {
+    // The site still works if the private codes file cannot be written.
+  }
+}
+
 await store.ensureSeedUser({
   username: "theo",
   displayName: "Theo",
   accessCode: "theo123",
 });
+writeAccessCodesFile();
 
 /* ------------------------------------------------------------------ */
 /*  Access key                                                         */
@@ -833,6 +856,7 @@ async function handleApi(request: Request, url: URL, ip: string): Promise<Respon
         request.headers.get("client-id") ??
         undefined;
       disconnectUser(updated.id, currentClient);
+      writeAccessCodesFile();
       return apiJson({ user: publicUser(updated) });
     } catch (err) {
       return apiError(err);
@@ -878,6 +902,7 @@ async function handleApi(request: Request, url: URL, ip: string): Promise<Respon
         displayName: typeof body.displayName === "string" ? body.displayName : undefined,
         accessCode: typeof body.accessCode === "string" ? body.accessCode : undefined,
       });
+      writeAccessCodesFile();
       return apiJson({ user: publicUser(created) }, 201);
     } catch (err) {
       return apiError(err);
@@ -897,6 +922,7 @@ async function handleApi(request: Request, url: URL, ip: string): Promise<Respon
         typeof next === "string" ? next : "",
       );
       disconnectUser(updated.id);
+      writeAccessCodesFile();
       return apiJson({ user: publicUser(updated) });
     } catch (err) {
       return apiError(err);

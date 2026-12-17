@@ -136,20 +136,23 @@ saved on your account and for your access code in this browser.
 
 ### Personal access codes and host pairing
 
-- Every user has a personal access code. The test account **Theo** uses
-  `theo123`. Change it from the Access codes panel after you sign in.
+- Every user has a personal access code. Get your access code from the
+  relay owner. Change it from the Access codes panel after you sign in.
 - On the host PC, start `release\Relay-Agent.exe` (or `python agent.py`). It
   reads `RELAY_SERVER` and `RELAY_ACCESS_KEY` from `release\.env` beside the
   exe (copy `release\.env.example` and set your values), then shows a pairing
   code in its window.
 - On another PC, sign in with your personal access code, open **Pair a home
   PC**, and enter the pairing code. The host then appears in your computer
-  list and you can press **Connect** to control it.
+  list and you can press **Connect** to control it. Relay remembers that PC
+  for your access code, so you do not need to pair it again next time.
 - On the host PC window, type `N` + Enter to randomize the pairing code. This
   also stops the active session and removes old pairings. Type `S` + Enter to
   stop the active session without changing the code.
 - The relay owner signs in with the server access key to see the user list
-  and change or add personal access codes.
+  and change or add personal access codes. The server writes the active
+  access codes to `access-codes.txt` on the server computer, with each
+  person's name above their code. Keep that file private.
 
 ### Physical controllers
 

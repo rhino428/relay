@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { AccountError, AccountsStore } from "./accounts";
 
 let store: AccountsStore;
@@ -237,5 +240,44 @@ describe("host pairing codes", () => {
     expect(() => store.redeemHostCode(first, bob.id)).toThrow(AccountError);
     expect(store.redeemHostCode(rotated, theo.id).id).toBe("pc-fin-123");
     expect(store.getDeviceAccess(theo.id, "pc-fin-123")).toBe("control");
+  });
+
+  test("a paired PC is remembered for that personal access code after a restart", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "relay-pair-remember-"));
+    const dbPath = join(dir, "relay.sqlite");
+    let first: AccountsStore | null = null;
+    let second: AccountsStore | null = null;
+    try {
+      first = new AccountsStore(dbPath);
+      const theo = await first.ensureSeedUser({
+        username: "theo",
+        displayName: "Theo",
+        accessCode: "theo123",
+      });
+      const bob = await first.createAccessUser({
+        displayName: "Bob",
+        accessCode: "bob12345",
+      });
+      first.registerDevice({ deviceId: "pc-fin-remember", info: { name: "fin" } });
+      const code = first.ensureHostCode("pc-fin-remember");
+      first.redeemHostCode(code, bob.id);
+      first.close();
+      first = null;
+
+      // Reopen the database to simulate a server restart or a new browser.
+      second = new AccountsStore(dbPath);
+      const bobAgain = second.findUserByAccessCode("bob12345");
+      expect(bobAgain?.id).toBe(bob.id);
+      expect(second.listDevicesForUser(bobAgain!.id).map((item) => item.id)).toEqual([
+        "pc-fin-remember",
+      ]);
+      // Another person's access code must not see Bob's paired PC.
+      const theoAgain = second.findUserByAccessCode("theo123");
+      expect(second.listDevicesForUser(theoAgain!.id)).toEqual([]);
+    } finally {
+      first?.close();
+      second?.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
