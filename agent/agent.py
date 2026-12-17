@@ -19,6 +19,7 @@ import platform
 import socket
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -218,8 +219,105 @@ def pick_monitor(sct: mss.mss, index: int) -> dict[str, int]:
 
 
 # ---------------------------------------------------------------------------
+# Text-field detection (Windows UI Automation)
+# ---------------------------------------------------------------------------
+
+_UIA_LOCK = threading.Lock()
+_UIA_MODULE: Any = None
+
+
+def _load_uia() -> Any:
+    global _UIA_MODULE
+    if _UIA_MODULE is None:
+        try:
+            import uiautomation as uia
+
+            _UIA_MODULE = uia
+        except Exception:
+            _UIA_MODULE = False
+    return _UIA_MODULE or None
+
+
+def _uia_is_editable(control: Any, uia: Any, max_depth: int = 5) -> bool:
+    node = control
+    for _ in range(max_depth):
+        if node is None:
+            return False
+        try:
+            kind = node.ControlTypeName
+        except Exception:
+            return False
+        if kind in ("EditControl", "ComboBoxControl"):
+            try:
+                if not bool(node.IsEnabled):
+                    return False
+                pattern = node.GetPattern(uia.PatternId.ValuePattern)
+                if pattern is not None and bool(pattern.IsReadOnly):
+                    return False
+                return True
+            except Exception:
+                return False
+        if kind == "DocumentControl":
+            try:
+                class_name = str(node.ClassName or "")
+            except Exception:
+                class_name = ""
+            if any(
+                token in class_name
+                for token in ("RichEdit", "Scintilla", "_WwG", "Edit")
+            ):
+                try:
+                    return bool(node.IsEnabled)
+                except Exception:
+                    return False
+            return False
+        try:
+            node = node.GetParentControl()
+        except Exception:
+            return False
+    return False
+
+
+def _editable_at_point(
+    region: dict[str, int], x: float, y: float
+) -> bool:
+    if platform.system() != "Windows":
+        return False
+    uia = _load_uia()
+    if uia is None:
+        return False
+    try:
+        with _UIA_LOCK, uia.UIAutomationInitializerInThread():
+            left = int(region["left"])
+            top = int(region["top"])
+            nx = max(0.0, min(1.0, float(x)))
+            ny = max(0.0, min(1.0, float(y)))
+            px = left + int(round(nx * max(1, int(region["width"]) - 1)))
+            py = top + int(round(ny * max(1, int(region["height"]) - 1)))
+            control = uia.ControlFromPoint(px, py)
+            return _uia_is_editable(control, uia)
+    except Exception:
+        return False
+
+
+def _editable_focus() -> bool:
+    if platform.system() != "Windows":
+        return False
+    uia = _load_uia()
+    if uia is None:
+        return False
+    try:
+        with _UIA_LOCK, uia.UIAutomationInitializerInThread():
+            control = uia.GetFocusedControl()
+            return _uia_is_editable(control, uia)
+    except Exception:
+        return False
+
+
+# ---------------------------------------------------------------------------
 # Screen capture
 # ---------------------------------------------------------------------------
+
 
 
 class ScreenTrack(VideoStreamTrack):
@@ -374,6 +472,10 @@ class InputController:
     def scroll(self, dx: int, dy: int) -> None:
         self._mouse.scroll(int(dx), int(dy))
 
+    def type_text(self, text: str) -> None:
+        if text:
+            self._keyboard.type(text)
+
     def key(self, vk: int, pressed: bool) -> None:
         if vk <= 0 or vk > 255:
             return
@@ -493,6 +595,7 @@ class RelayAgent:
         self._closing_peer = False
         self._tasks: set[asyncio.Task[Any]] = set()
         self._last_input_warning = 0.0
+        self._uia_warmed = False
         self._failed_connects = 0
 
     # -- networking ---------------------------------------------------------
@@ -523,6 +626,50 @@ class RelayAgent:
         self._busy = busy
         await self.send_ws({"type": "presence", "busy": busy})
 
+    def send_client_event(self, payload: dict[str, Any]) -> None:
+        if self.active_client is None:
+            return
+        if self.ws_mode:
+            self._spawn(self._send_signal(payload))
+        else:
+            self.send_channel(payload)
+
+    async def _send_signal(self, payload: dict[str, Any]) -> None:
+        target = self.active_client
+        if target is None:
+            return
+        await self.send_ws({"type": "signal", "target": target, "data": payload})
+
+    async def _probe_editable_point(
+        self, client_id: str, x: float, y: float, seq: Any = None
+    ) -> None:
+        editable = await asyncio.to_thread(_editable_at_point, self.monitor, x, y)
+        if self.active_client == client_id:
+            self.send_client_event(
+                {
+                    "type": "editable",
+                    "source": "point",
+                    "seq": seq,
+                    "editable": editable,
+                }
+            )
+
+    async def _probe_editable_focus(self, client_id: str) -> None:
+        await asyncio.sleep(0.12)
+        if self.active_client != client_id:
+            return
+        editable = await asyncio.to_thread(_editable_focus)
+        if self.active_client == client_id:
+            self.send_client_event(
+                {"type": "editable", "source": "focus", "editable": editable}
+            )
+
+    def warm_uia(self) -> None:
+        if platform.system() != "Windows" or self._uia_warmed:
+            return
+        self._uia_warmed = True
+        self._spawn(asyncio.to_thread(_editable_focus))
+
     def _spawn(self, coro: Any) -> asyncio.Task[Any]:
         task = asyncio.create_task(coro)
         self._tasks.add(task)
@@ -550,7 +697,9 @@ class RelayAgent:
 
     async def handle_offer(self, client_id: str, sdp: str) -> None:
         # A new offer always replaces the old session (retry or takeover).
-        await self.close_peer(notify=True, release_presence=False)
+        # Do not send "bye" to the same browser that is replacing its own link.
+        notify = self.active_client is not None and self.active_client != client_id
+        await self.close_peer(notify=notify, release_presence=False)
 
         try:
             pc = RTCPeerConnection(
@@ -653,7 +802,10 @@ class RelayAgent:
         self, client_id: str, requested_fps: Any = None
     ) -> None:
         """Stream frames through the relay WebSocket when WebRTC cannot connect."""
-        await self.close_peer(notify=True, release_presence=False)
+        # Switching the same browser from WebRTC to the relay stream must not
+        # send it a fake "bye". That used to show "Session ended" on the phone.
+        notify = self.active_client is not None and self.active_client != client_id
+        await self.close_peer(notify=notify, release_presence=False)
 
         fps = self.start_fps
         if isinstance(requested_fps, (int, float)):
@@ -837,6 +989,25 @@ class RelayAgent:
                 reply({"t": "p", "ts": message.get("ts")})
             return
 
+        if kind == "diag":
+            return
+
+        if kind == "probe":
+            x = message.get("x")
+            y = message.get("y")
+            client = self.active_client
+            if (
+                client is not None
+                and isinstance(x, (int, float))
+                and isinstance(y, (int, float))
+            ):
+                self._spawn(
+                    self._probe_editable_point(
+                        client, float(x), float(y), message.get("seq")
+                    )
+                )
+            return
+
         controller = self.input
         if controller is None:
             return
@@ -844,10 +1015,20 @@ class RelayAgent:
         try:
             if kind == "m":
                 controller.apply_mouse(message)
+                if message.get("k") == "mu" and message.get("b") == 0:
+                    client = self.active_client
+                    if client is not None:
+                        self._spawn(self._probe_editable_focus(client))
             elif kind == "k":
-                vk = message.get("vk")
-                if isinstance(vk, (int, float)):
-                    controller.key(int(vk), message.get("k") == "kd")
+                action = message.get("k")
+                if action == "text":
+                    text = message.get("text")
+                    if isinstance(text, str) and text:
+                        controller.type_text(text)
+                else:
+                    vk = message.get("vk")
+                    if isinstance(vk, (int, float)):
+                        controller.key(int(vk), action == "kd")
             elif kind == "release":
                 controller.release_all()
             elif kind == "s":
@@ -907,9 +1088,10 @@ class RelayAgent:
             elif signal_type == "bye":
                 if client_id == self.active_client:
                     await self.close_peer(notify=False, release_presence=True)
-            elif client_id == self.active_client and self.ws_mode:
+            elif client_id == self.active_client:
                 if signal_type == "ack":
-                    self._ws_ack.set()
+                    if self.ws_mode:
+                        self._ws_ack.set()
                 elif signal_type == "control":
                     payload = {
                         key: value
@@ -917,7 +1099,7 @@ class RelayAgent:
                         if key != "type"
                     }
                     self.apply_control(payload)
-                elif signal_type == "ping":
+                elif signal_type == "ping" and self.ws_mode:
                     await self.send_ws(
                         {
                             "type": "signal",
@@ -959,6 +1141,7 @@ class RelayAgent:
                         self._failed_connects = 0
                         await self.send_ws({"type": "register", "device": self.device})
                         log(f"Connected to relay at {self.server_url}. PC is online.")
+                        self.warm_uia()
                         async for raw in ws:
                             await self.handle_message(raw)
                 except AuthError as exc:
