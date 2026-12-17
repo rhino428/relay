@@ -34,7 +34,8 @@ jobs:
       - name: Build web app
         run: bun run build
         env:
-          VITE_BASE: /
+          # Relative assets work inside the Capacitor app and on any local origin.
+          VITE_BASE: ./
           # Public WSS relay address. Update this when the tunnel changes.
           VITE_RELAY_URL: https://boots-guests-milton-graduated.trycloudflare.com
 
