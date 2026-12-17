@@ -34,15 +34,15 @@ def main() -> int:
             if not path.is_file():
                 continue
             rel = path.relative_to(RELEASE)
-            if rel.parts and rel.parts[0] == "data":
+            if rel.parts and (rel.parts[0] == "data" or rel.parts[0].startswith("Relay-Host")):
                 continue
             if (
                 rel.name.startswith("Relay-Pack.zip")
-                or rel.name.startswith("Relay-Host-")
                 or rel.name
                 in (
                     "Relay-Share.zip",
                     "README-Share.txt",
+                    "README-Host.txt",
                     "access-codes.txt",
                 )
             ):

@@ -141,17 +141,19 @@ saved on your account and for your access code in this browser.
 
 - Every user has a personal access code. Get your access code from the
   relay owner. Change it from the Access codes panel after you sign in.
-- On the host PC, double-click `release\Start-Host.bat` (or start
-  `release\Relay-Agent.exe` / `python agent.py`). It reads `RELAY_SERVER` and
-  `RELAY_ACCESS_KEY` from `.env`, connects automatically, and shows a pairing
-  code in its window. Relay Agent accepts either the owner key or a personal
-  access code and shows a pairing code on the PC screen.
+- To host a PC, extract `Relay-Share.zip` and open the `Relay-Host` folder,
+  then double-click `Start-Host.bat` (or run `release\Start-Host.bat` from the
+  owner pack). In the shared host folder, the first run asks for your personal
+  access code from the relay owner and saves it in `.env` on that PC. Relay
+  Agent reads `RELAY_SERVER` and `RELAY_ACCESS_KEY` from `.env`, connects
+  automatically, and shows a pairing code in its window.
 - On another PC, sign in with your owner key or personal access code, open
   **Pair a home PC**, and enter the pairing code. The host then appears in
   your computer list and you can press **Connect** to control it. Relay
   remembers that PC for your access code, so you do not need to pair it again
-  next time. To give a friend a one-click host setup, build their pack with
-  `python scripts/make-host-pack.py --name <name>`.
+  next time. `Relay-Share.zip` is safe to send to anyone: it includes the
+  iPhone app, share guide, and the `Relay-Host` folder, with no keys or access
+  codes.
 - On the host PC window, type `N` + Enter to randomize the pairing code. This
   also stops the active session and removes old pairings. Type `S` + Enter to
   stop the active session without changing the code.

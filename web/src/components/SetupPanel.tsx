@@ -17,10 +17,10 @@ export function SetupPanel() {
           <li className="step">
             <span className="step__num">1</span>
             <div className="step__content">
-              <h4 className="step__title">Open the Relay folder on the host PC</h4>
+              <h4 className="step__title">Open the Relay-Host folder on the host PC</h4>
               <p className="step__text">
-                Extract the whole Relay Host pack or Relay folder first. It
-                already contains Relay Agent and the server settings.
+                Extract Relay-Share.zip, then open the Relay-Host folder. It
+                contains Start-Host.bat, Relay Agent, and the server address.
               </p>
             </div>
           </li>
@@ -30,9 +30,10 @@ export function SetupPanel() {
             <div className="step__content">
               <h4 className="step__title">Double-click Start-Host.bat</h4>
               <p className="step__text">
-                A black window opens. The PC goes online on its own and the
-                window shows a pairing code. Keep that window open. No Python
-                or commands are needed.
+                The first time, type your personal access code from the relay
+                owner. Relay saves it for next time. The PC goes online on its
+                own and the window shows a pairing code. Keep it open. No
+                Python or commands are needed.
               </p>
             </div>
           </li>
