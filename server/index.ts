@@ -57,14 +57,16 @@ const ACCESS_CODES_FILE =
   resolve(APP_DIR, "access-codes.txt");
 const store = new AccountsStore(resolve(DATA_DIR, "relay.sqlite"));
 
-// Keep a private text file on the server computer with each active user's
-// name above their personal access code.
+// Keep a private text file on the server computer with the owner key and each
+// active user's name above their access code.
 function writeAccessCodesFile(): void {
   try {
-    const entries = store
-      .listAllUsers()
-      .filter((user) => !user.disabled)
-      .map((user) => `${user.displayName}\n${user.accessCode}`);
+    const entries: string[] = [];
+    const ownerKey = process.env.RELAY_ACCESS_KEY?.trim();
+    if (ownerKey) entries.push(`Owner\n${ownerKey}`);
+    for (const user of store.listAllUsers()) {
+      if (!user.disabled) entries.push(`${user.displayName}\n${user.accessCode}`);
+    }
     writeFileSync(
       ACCESS_CODES_FILE,
       entries.length ? `${entries.join("\n\n")}\n` : "",
@@ -76,9 +78,9 @@ function writeAccessCodesFile(): void {
 }
 
 await store.ensureSeedUser({
-  username: "theo",
-  displayName: "Theo",
-  accessCode: "theo123",
+  username: "gage",
+  displayName: "Gage",
+  accessCode: "$",
 });
 writeAccessCodesFile();
 

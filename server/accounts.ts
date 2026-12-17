@@ -114,7 +114,7 @@ const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const PAIRING_TTL_MS = 10 * 60 * 1000;
 const USERNAME_RE = /^[A-Za-z0-9_.-]{3,32}$/;
 const DEVICE_ID_RE = /^[A-Za-z0-9_-]{6,64}$/;
-const ACCESS_CODE_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{3,63}$/;
+const ACCESS_CODE_RE = /^[A-Za-z0-9_$-]{1,64}$/;
 
 function now(): number {
   return Date.now();
@@ -151,7 +151,7 @@ function validateAccessCode(value: string): string {
     throw new AccountError(
       400,
       "invalid_access_code",
-      "Access code must be 4-64 letters, numbers, dashes or underscores.",
+      "Access code must be 1-64 letters, numbers, dashes, underscores or $.",
     );
   }
   return code;

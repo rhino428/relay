@@ -153,9 +153,9 @@ saved on your account and for your access code in this browser.
   also stops the active session and removes old pairings. Type `S` + Enter to
   stop the active session without changing the code.
 - The relay owner signs in with the server access key to see the user list
-  and change or add personal access codes. The server writes the active
-  access codes to `access-codes.txt` on the server computer, with each
-  person's name above their code. Keep that file private.
+  and change or add personal access codes. The server writes all active codes
+  to `access-codes.txt` on the server computer, with each person's name above
+  their code and the owner key under `Owner`. Keep that file private.
 
 ### Physical controllers
 

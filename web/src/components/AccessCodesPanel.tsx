@@ -230,7 +230,7 @@ export function AccessCodesPanel({
                   if (ownError) setOwnError(null);
                   if (ownNotice) setOwnNotice(null);
                 }}
-                placeholder="New code (4+ letters or numbers)"
+                placeholder="New code (1+ characters)"
                 autoComplete="off"
                 autoCapitalize="none"
                 spellCheck={false}
@@ -239,7 +239,7 @@ export function AccessCodesPanel({
               <button
                 type="submit"
                 className="btn btn--ghost btn--sm"
-                disabled={ownBusy || newOwnCode.trim().length < 4}
+                disabled={ownBusy || newOwnCode.trim().length < 1}
               >
                 {ownBusy ? (
                   <LoaderCircle size={15} className="spin" />
@@ -318,7 +318,7 @@ export function AccessCodesPanel({
                       type="button"
                       className="btn btn--primary btn--sm"
                       disabled={
-                        savingId === entry.id || draftCode.trim().length < 4
+                        savingId === entry.id || draftCode.trim().length < 1
                       }
                       onClick={() => void saveCode(entry)}
                     >
@@ -372,7 +372,7 @@ export function AccessCodesPanel({
                   className="panel-input"
                   value={newName}
                   onChange={(event) => setNewName(event.target.value)}
-                  placeholder="Theo"
+                  placeholder="Name"
                   maxLength={48}
                 />
               </div>
@@ -385,7 +385,7 @@ export function AccessCodesPanel({
                   className="panel-input"
                   value={newUsername}
                   onChange={(event) => setNewUsername(event.target.value)}
-                  placeholder="theo"
+                  placeholder="username"
                   maxLength={32}
                   autoCapitalize="none"
                 />

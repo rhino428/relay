@@ -171,6 +171,21 @@ describe("personal access codes and themes", () => {
     expect(store.findUserByAccessCode("new-code-1")?.id).toBe(theo.id);
   });
 
+  test("accepts a single-character $ access code", async () => {
+    const gage = await store.createAccessUser({
+      displayName: "Gage",
+      username: "gage",
+      accessCode: "$",
+    });
+    expect(gage.accessCode).toBe("$");
+    expect(store.findUserByAccessCode("$")?.id).toBe(gage.id);
+    expect(store.findUserByAccessCode(" $ ")?.id).toBe(gage.id);
+    expect(() => store.changeOwnAccessCode(gage.id, "bad code")).toThrow(
+      AccountError,
+    );
+    expect(store.changeOwnAccessCode(gage.id, "$").accessCode).toBe("$");
+  });
+
   test("creates users, changes codes, and saves a theme per user", async () => {
     const theo = await store.ensureSeedUser({
       username: "theo",
@@ -191,7 +206,7 @@ describe("personal access codes and themes", () => {
     await expect(
       store.createAccessUser({ displayName: "Copy", accessCode: "bob12345" }),
     ).rejects.toMatchObject({ code: "access_code_taken" });
-    expect(() => store.changeOwnAccessCode(bob.id, "ab")).toThrow(AccountError);
+    expect(() => store.changeOwnAccessCode(bob.id, "bad code")).toThrow(AccountError);
 
     const changed = store.changeOwnAccessCode(bob.id, "bob-new-1");
     expect(changed.accessCode).toBe("bob-new-1");
