@@ -58,10 +58,6 @@ export function relayApiUrl(): string {
   return relayHttpUrl("normal");
 }
 
-export function relayAgentExtraArgs(mode: RelayMode = buildRelayMode): string {
-  return isNtfyMode(mode) ? " --transport ntfy" : "";
-}
-
 export function relayWebSocketUrl(key: string): string {
   const url = rawConfiguredRelay
     ? new URL(withScheme(rawConfiguredRelay), window.location.href)

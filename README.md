@@ -44,10 +44,10 @@ bun run dev
 
 Open the printed address (normally `http://localhost:5173`). The access key
 from your `.env` file (or the temporary key printed in the relay terminal) is
-for owner access and user management. To pair a PC or use a saved computer
-list, sign in with a personal access code. Get your access code from the
-relay owner; the owner can add users in the Access codes panel and read the
-active codes from `access-codes.txt` on the server computer.
+for owner access. It lets you manage users and pair PCs. Other people sign in
+with their own personal access code. Get your access code from the relay
+owner; the owner can add users in the Access codes panel and read the active
+codes from `access-codes.txt` on the server computer.
 
 Use a long access key before you let anyone else reach the site. `.env` is not
 committed to git.
