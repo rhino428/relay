@@ -1,0 +1,57 @@
+/* Phone and installed-app layout fixes. */
+
+html,
+body {
+  overscroll-behavior: none;
+}
+
+body {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+body:has(.session) {
+  overflow: hidden;
+}
+
+.session {
+  height: 100vh;
+  height: 100dvh;
+  overscroll-behavior: none;
+  touch-action: none;
+}
+
+.session__stage {
+  touch-action: none;
+  overscroll-behavior: none;
+}
+
+/* Video and relay image share the same space instead of taking one flex column each. */
+.session__video {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.session-bar {
+  top: calc(14px + env(safe-area-inset-top, 0px));
+  max-width: calc(
+    100vw - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)
+  );
+}
+
+.overlay {
+  padding-bottom: calc(28px + env(safe-area-inset-bottom, 0px));
+}
+
+/* An installed app is already full screen, so the full-screen button is not needed. */
+@media (display-mode: standalone) {
+  .bar__icon {
+    display: none;
+  }
+}
