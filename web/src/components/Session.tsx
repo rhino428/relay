@@ -793,6 +793,179 @@ export function Session({
     };
   }, []);
 
+  // Touch: drag to move the cursor, tap to click, two fingers to scroll or right-click.
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+
+    let active = false;
+    let startX = 0;
+    let startY = 0;
+    let startTime = 0;
+    let moved = false;
+    let scrollX = 0;
+    let scrollY = 0;
+    let prevX = 0;
+    let prevY = 0;
+    let twoFingerStart = 0;
+    let twoFingerMoved = false;
+    let twoStartX = 0;
+    let twoStartY = 0;
+
+    const toPoint = (clientX: number, clientY: number) => {
+      const area = getVideoArea();
+      if (!area || area.width <= 0 || area.height <= 0) return null;
+      const nx = (clientX - area.left) / area.width;
+      const ny = (clientY - area.top) / area.height;
+      if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return null;
+      return { x: Number(nx.toFixed(4)), y: Number(ny.toFixed(4)) };
+    };
+
+    const clearPendingMove = () => {
+      pendingMoveRef.current = null;
+      if (moveRafRef.current !== null) {
+        cancelAnimationFrame(moveRafRef.current);
+        moveRafRef.current = null;
+      }
+    };
+
+    const moveTo = (clientX: number, clientY: number) => {
+      const point = toPoint(clientX, clientY);
+      if (!point) return;
+      pendingMoveRef.current = point;
+      if (moveRafRef.current === null) {
+        moveRafRef.current = requestAnimationFrame(() => {
+          moveRafRef.current = null;
+          const next = pendingMoveRef.current;
+          pendingMoveRef.current = null;
+          if (!next) return;
+          sendControl({ t: "m", k: "mm", x: next.x, y: next.y });
+        });
+      }
+    };
+
+    const centroid = (touches: TouchList) => ({
+      x: (touches[0].clientX + touches[1].clientX) / 2,
+      y: (touches[0].clientY + touches[1].clientY) / 2,
+    });
+
+    const onTouchStart = (event: TouchEvent) => {
+      if (phaseRef.current !== "live") return;
+      event.preventDefault();
+      const touches = event.touches;
+      if (touches.length === 1) {
+        const touch = touches[0];
+        active = true;
+        twoFingerStart = 0;
+        startX = touch.clientX;
+        startY = touch.clientY;
+        startTime = performance.now();
+        moved = false;
+        moveTo(touch.clientX, touch.clientY);
+      } else if (touches.length === 2) {
+        active = false;
+        twoFingerStart = performance.now();
+        twoFingerMoved = false;
+        scrollX = 0;
+        scrollY = 0;
+        const center = centroid(touches);
+        prevX = center.x;
+        prevY = center.y;
+        twoStartX = center.x;
+        twoStartY = center.y;
+      }
+    };
+
+    const onTouchMove = (event: TouchEvent) => {
+      if (phaseRef.current !== "live") return;
+      event.preventDefault();
+      const touches = event.touches;
+      if (touches.length === 1 && active) {
+        const touch = touches[0];
+        if (Math.hypot(touch.clientX - startX, touch.clientY - startY) > 10) {
+          moved = true;
+        }
+        moveTo(touch.clientX, touch.clientY);
+      } else if (touches.length >= 2) {
+        const center = centroid(touches);
+        const dx = center.x - prevX;
+        const dy = center.y - prevY;
+        prevX = center.x;
+        prevY = center.y;
+        if (Math.hypot(center.x - twoStartX, center.y - twoStartY) > 10) {
+          twoFingerMoved = true;
+        }
+        scrollX += dx;
+        scrollY += dy;
+        const step = 45;
+        const stepsX = Math.trunc(scrollX / step);
+        const stepsY = Math.trunc(scrollY / step);
+        if (stepsX !== 0 || stepsY !== 0) {
+          scrollX -= stepsX * step;
+          scrollY -= stepsY * step;
+          sendControl({
+            t: "m",
+            k: "mw",
+            dx: Math.max(-10, Math.min(10, -stepsX)),
+            dy: Math.max(-10, Math.min(10, -stepsY)),
+          });
+        }
+      }
+    };
+
+    const onTouchEnd = (event: TouchEvent) => {
+      if (phaseRef.current !== "live") return;
+      event.preventDefault();
+      const remaining = event.touches.length;
+      if (remaining === 0) {
+        if (active) {
+          active = false;
+          const duration = performance.now() - startTime;
+          const changed = event.changedTouches[0];
+          if (!moved && duration < 450 && changed) {
+            const point = toPoint(changed.clientX, changed.clientY);
+            if (point) {
+              clearPendingMove();
+              sendControl({ t: "m", k: "md", b: 0, x: point.x, y: point.y });
+              sendControl({ t: "m", k: "mu", b: 0 });
+            }
+          }
+        } else if (twoFingerStart > 0) {
+          const duration = performance.now() - twoFingerStart;
+          twoFingerStart = 0;
+          if (!twoFingerMoved && duration < 400) {
+            const point = toPoint(prevX, prevY);
+            if (point) {
+              clearPendingMove();
+              sendControl({ t: "m", k: "md", b: 2, x: point.x, y: point.y });
+              sendControl({ t: "m", k: "mu", b: 2 });
+            }
+          }
+        }
+      } else if (remaining === 1) {
+        // One finger lifted after a two-finger gesture: do not treat it as a tap.
+        active = false;
+      }
+    };
+
+    const onTouchCancel = () => {
+      active = false;
+      twoFingerStart = 0;
+      clearPendingMove();
+    };
+
+    stage.addEventListener("touchstart", onTouchStart, { passive: false });
+    stage.addEventListener("touchmove", onTouchMove, { passive: false });
+    stage.addEventListener("touchend", onTouchEnd, { passive: false });
+    stage.addEventListener("touchcancel", onTouchCancel, { passive: false });
+    return () => {
+      stage.removeEventListener("touchstart", onTouchStart);
+      stage.removeEventListener("touchmove", onTouchMove);
+      stage.removeEventListener("touchend", onTouchEnd);
+      stage.removeEventListener("touchcancel", onTouchCancel);
+    };
+  }, [getVideoArea, sendControl]);
+
   const handleStageMouseMove = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (phaseRef.current !== "live") return;
 
@@ -1095,7 +1268,11 @@ export function Session({
 
       {phase === "live" && showHint && mouseMode === "desktop" ? (
         <div className="stage-hint" aria-hidden="true">
-          Click the screen to send mouse and keyboard input
+          {typeof window !== "undefined" &&
+          typeof window.matchMedia === "function" &&
+          window.matchMedia("(pointer: coarse)").matches
+            ? "Drag to move the cursor. Tap to click. Use two fingers to scroll."
+            : "Click the screen to send mouse and keyboard input"}
         </div>
       ) : null}
 
