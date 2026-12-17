@@ -1,7 +1,10 @@
 import {
   ArrowLeft,
+  ChevronDown,
+  ChevronUp,
   CircleAlert,
   Gamepad2,
+  Keyboard,
   LoaderCircle,
   Maximize2,
   Minimize2,
@@ -37,7 +40,7 @@ const DEFAULT_ICE_SERVERS: IceServer[] = [
 ];
 
 const FPS_OPTIONS = [60, 30, 20] as const;
-const TOUCH_BUILD = "touch-7";
+const TOUCH_BUILD = "touch-8";
 
 const SPECIAL_VK: Record<string, number> = {
   Backspace: 8,
@@ -197,6 +200,23 @@ export function Session({
     height: number;
   } | null>(null);
   const [showHint, setShowHint] = useState(false);
+  const [barHidden, setBarHidden] = useState(false);
+  const [editableFocused, setEditableFocused] = useState(false);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const textInputRef = useRef<HTMLInputElement>(null);
+  const probeSeqRef = useRef(0);
+  const pendingProbeRef = useRef<{
+    seq: number;
+    x: number;
+    y: number;
+    editable: boolean | null;
+    at: number;
+  } | null>(null);
+  const coarsePointerRef = useRef(
+    typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(pointer: coarse)").matches,
+  );
 
   const pressedButtonsRef = useRef<Set<number>>(new Set());
   const heldKeysRef = useRef<Set<number>>(new Set());
@@ -220,6 +240,23 @@ export function Session({
   const setTransportMode = useCallback((next: "direct" | "relay") => {
     transportRef.current = next;
     setTransport(next);
+  }, []);
+
+  const handleEditableHint = useCallback((editable: boolean) => {
+    setEditableFocused(editable);
+    const input = textInputRef.current;
+    if (!editable) {
+      if (input && document.activeElement === input) input.blur();
+      return;
+    }
+    if (!coarsePointerRef.current || !input) return;
+    if (document.activeElement === input) return;
+    input.value = "";
+    try {
+      input.focus({ preventScroll: true });
+    } catch {
+      // The browser refused to focus the hidden input.
+    }
   }, []);
 
   /* ---------------------------------------------------------------- */
@@ -249,6 +286,12 @@ export function Session({
     setFrameSize(null);
     relayFramesRef.current = 0;
     relayFpsTimeRef.current = 0;
+    pendingProbeRef.current = null;
+    setEditableFocused(false);
+    if (textInputRef.current) {
+      textInputRef.current.value = "";
+      textInputRef.current.blur();
+    }
     if (frameRef.current) frameRef.current.removeAttribute("src");
 
     pressedButtonsRef.current.clear();
@@ -355,15 +398,31 @@ export function Session({
 
     dc.onmessage = (event) => {
       if (disposed) return;
-      let message: { t?: string; ts?: number };
+      let message: {
+        t?: string;
+        ts?: number;
+        type?: string;
+        source?: string;
+        seq?: number;
+        editable?: boolean;
+      };
       try {
-        message = JSON.parse(String(event.data)) as { t?: string; ts?: number };
+        message = JSON.parse(String(event.data));
       } catch {
         return;
       }
       if (message.t === "p" && typeof message.ts === "number") {
         lastPongRef.current = performance.now();
         setPing(Math.max(1, Math.round(performance.now() - message.ts)));
+      } else if (message.type === "editable") {
+        if (message.source === "point") {
+          const pending = pendingProbeRef.current;
+          if (pending && pending.seq === message.seq) {
+            pending.editable = Boolean(message.editable);
+          }
+        } else {
+          handleEditableHint(Boolean(message.editable));
+        }
       }
     };
 
@@ -430,6 +489,15 @@ export function Session({
       } else if (data.type === "pong" && typeof data.ts === "number") {
         lastPongRef.current = performance.now();
         setPing(Math.max(1, Math.round(performance.now() - data.ts)));
+      } else if (data.type === "editable") {
+        if (data.source === "point") {
+          const pending = pendingProbeRef.current;
+          if (pending && pending.seq === data.seq) {
+            pending.editable = Boolean(data.editable);
+          }
+        } else {
+          handleEditableHint(Boolean(data.editable));
+        }
       } else if (data.type === "bye") {
         endWithError(
           "Session ended",
@@ -544,8 +612,20 @@ export function Session({
       if (document.pointerLockElement === stageRef.current) {
         document.exitPointerLock();
       }
+      if (textInputRef.current) {
+        textInputRef.current.value = "";
+        textInputRef.current.blur();
+      }
     };
-  }, [attempt, device.id, sendSignal, setTransportMode, subscribe, updatePhase]);
+  }, [
+    attempt,
+    device.id,
+    handleEditableHint,
+    sendSignal,
+    setTransportMode,
+    subscribe,
+    updatePhase,
+  ]);
 
   // The stream counts as live only when video frames arrive and the input
   // channel is open.
@@ -682,6 +762,80 @@ export function Session({
     sendControl({ t: "release" });
   }, [sendControl]);
 
+  const sendKeyTap = useCallback(
+    (vk: number) => {
+      sendControl({ t: "k", k: "kd", vk });
+      sendControl({ t: "k", k: "ku", vk });
+    },
+    [sendControl],
+  );
+
+  const sendRemoteText = useCallback(
+    (text: string) => {
+      if (!text) return;
+      const parts = text.split("\n");
+      parts.forEach((part, index) => {
+        if (index > 0) sendKeyTap(13);
+        if (part) sendControl({ t: "k", k: "text", text: part });
+      });
+    },
+    [sendControl, sendKeyTap],
+  );
+
+  // Soft keyboard: the hidden input receives phone keyboard text and sends it
+  // to the PC. beforeinput handles typing and deletes without browser changes.
+  useEffect(() => {
+    const input = textInputRef.current;
+    if (!input) return;
+
+    const handleBeforeInput = (event: Event) => {
+      if (phaseRef.current !== "live") return;
+      const inputEvent = event as InputEvent;
+      const inputType = inputEvent.inputType;
+      if (inputType === "insertText" || inputType === "insertReplacementText") {
+        event.preventDefault();
+        sendRemoteText(inputEvent.data ?? "");
+      } else if (
+        inputType === "insertLineBreak" ||
+        inputType === "insertParagraph"
+      ) {
+        event.preventDefault();
+        sendKeyTap(13);
+      } else if (inputType === "deleteContentBackward") {
+        event.preventDefault();
+        sendKeyTap(8);
+      } else if (inputType === "deleteContentForward") {
+        event.preventDefault();
+        sendKeyTap(46);
+      }
+    };
+
+    const handleInput = (event: Event) => {
+      if (phaseRef.current !== "live") return;
+      if ((event as InputEvent).isComposing) return;
+      const value = input.value;
+      if (!value) return;
+      input.value = "";
+      sendRemoteText(value);
+    };
+
+    const handleCompositionEnd = () => {
+      const value = input.value;
+      if (!value) return;
+      input.value = "";
+      if (phaseRef.current === "live") sendRemoteText(value);
+    };
+
+    input.addEventListener("beforeinput", handleBeforeInput);
+    input.addEventListener("input", handleInput);
+    input.addEventListener("compositionend", handleCompositionEnd);
+    return () => {
+      input.removeEventListener("beforeinput", handleBeforeInput);
+      input.removeEventListener("input", handleInput);
+      input.removeEventListener("compositionend", handleCompositionEnd);
+    };
+  }, [sendKeyTap, sendRemoteText]);
+
   // Keyboard: sent while the session is live. Keys are mapped to Windows
   // virtual-key codes, so the host layout handles shifted and accented keys.
   useEffect(() => {
@@ -689,6 +843,19 @@ export function Session({
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing) return;
+      if (event.target === textInputRef.current) {
+        const softAllowed = [
+          "Tab",
+          "Escape",
+          "ArrowLeft",
+          "ArrowRight",
+          "ArrowUp",
+          "ArrowDown",
+          "Home",
+          "End",
+        ];
+        if (!softAllowed.includes(event.key)) return;
+      }
       const vk = virtualKey(event);
       if (!vk) return;
       event.preventDefault();
@@ -699,6 +866,19 @@ export function Session({
     };
 
     const handleKeyUp = (event: KeyboardEvent) => {
+      if (event.target === textInputRef.current) {
+        const softAllowed = [
+          "Tab",
+          "Escape",
+          "ArrowLeft",
+          "ArrowRight",
+          "ArrowUp",
+          "ArrowDown",
+          "Home",
+          "End",
+        ];
+        if (!softAllowed.includes(event.key)) return;
+      }
       const vk = virtualKey(event);
       if (!vk) return;
       if (!heldKeysRef.current.has(vk)) return;
@@ -963,10 +1143,26 @@ export function Session({
         lastY = touch.clientY;
         startTime = performance.now();
         moved = false;
+        const probePoint = toPoint(touch.clientX, touch.clientY);
+        if (probePoint) {
+          const seq = probeSeqRef.current + 1;
+          probeSeqRef.current = seq;
+          pendingProbeRef.current = {
+            seq,
+            x: probePoint.x,
+            y: probePoint.y,
+            editable: null,
+            at: performance.now(),
+          };
+          sendControl({ t: "probe", x: probePoint.x, y: probePoint.y, seq });
+        } else {
+          pendingProbeRef.current = null;
+        }
         moveTo(touch.clientX, touch.clientY);
         startLongPress();
       } else if (touches.length === 2) {
         active = false;
+        pendingProbeRef.current = null;
         clearLongPress();
         twoFingerStart = performance.now();
         twoFingerMoved = false;
@@ -1032,6 +1228,29 @@ export function Session({
               clearPendingMove();
               sendControl({ t: "m", k: "md", b: 0, x: point.x, y: point.y });
               sendControl({ t: "m", k: "mu", b: 0 });
+              const pending = pendingProbeRef.current;
+              pendingProbeRef.current = null;
+              const editable =
+                pending &&
+                pending.editable !== null &&
+                performance.now() - pending.at < 1500 &&
+                Math.abs(pending.x - point.x) < 0.03 &&
+                Math.abs(pending.y - point.y) < 0.03
+                  ? pending.editable
+                  : null;
+              const input = textInputRef.current;
+              if (input) {
+                if (editable === true) {
+                  input.value = "";
+                  try {
+                    input.focus({ preventScroll: true });
+                  } catch {
+                    // The browser refused to focus the hidden input.
+                  }
+                } else if (editable === false && document.activeElement === input) {
+                  input.blur();
+                }
+              }
             }
           }
         } else if (twoFingerStart > 0) {
@@ -1060,6 +1279,7 @@ export function Session({
       active = false;
       twoFingerStart = 0;
       longPressFired = false;
+      pendingProbeRef.current = null;
       clearLongPress();
       clearPendingMove();
       lastTouchRef.current = performance.now();
@@ -1208,6 +1428,30 @@ export function Session({
 
   return (
     <div className="session" ref={sessionRef}>
+      <input
+        ref={textInputRef}
+        className="session__text-input"
+        type="text"
+        inputMode="text"
+        enterKeyHint="send"
+        autoCapitalize="off"
+        autoCorrect="off"
+        autoComplete="off"
+        spellCheck={false}
+        tabIndex={-1}
+        aria-label="Remote keyboard input"
+        onFocus={() => setKeyboardOpen(true)}
+        onBlur={() => {
+          setKeyboardOpen(false);
+          setEditableFocused(false);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            sendKeyTap(13);
+          }
+        }}
+      />
       <button
         type="button"
         className="session__stage"
@@ -1247,6 +1491,17 @@ export function Session({
         />
       </button>
 
+      {barHidden ? (
+        <button
+          type="button"
+          className="bar__reveal"
+          onClick={() => setBarHidden(false)}
+          aria-label="Show toolbar"
+          title="Show toolbar"
+        >
+          <ChevronDown size={17} />
+        </button>
+      ) : (
       <header className="session-bar">
         <div className="bar__identity">
           <button
@@ -1344,12 +1599,47 @@ export function Session({
             {fullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
           </button>
 
+          <button
+            type="button"
+            className="bar__collapse"
+            onClick={() => setBarHidden(true)}
+            aria-label="Hide toolbar"
+            title="Hide toolbar"
+          >
+            <ChevronUp size={16} />
+          </button>
+
           <button type="button" className="bar__leave" onClick={onExit}>
             <X size={15} />
             <span>Leave</span>
           </button>
         </div>
       </header>
+      )}
+
+      {phase === "live" &&
+      editableFocused &&
+      !keyboardOpen &&
+      coarsePointerRef.current ? (
+        <button
+          type="button"
+          className="keyboard-fab"
+          onClick={() => {
+            const input = textInputRef.current;
+            if (!input) return;
+            input.value = "";
+            try {
+              input.focus({ preventScroll: true });
+            } catch {
+              // The browser refused to focus the hidden input.
+            }
+          }}
+          aria-label="Open keyboard"
+          title="Open keyboard"
+        >
+          <Keyboard size={18} />
+        </button>
+      ) : null}
 
       {phase === "starting" ? (
         <div className="overlay overlay--connecting" role="status" aria-live="polite">
@@ -1388,7 +1678,7 @@ export function Session({
           {typeof window !== "undefined" &&
           typeof window.matchMedia === "function" &&
           window.matchMedia("(pointer: coarse)").matches
-            ? `Touch ${TOUCH_BUILD}: drag moves, tap clicks, hold right-clicks.`
+            ? `Touch ${TOUCH_BUILD}: drag moves, tap clicks, hold right-clicks, tap text to type.`
             : "Click the screen to send mouse and keyboard input"}
         </div>
       ) : null}
