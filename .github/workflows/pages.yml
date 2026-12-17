@@ -27,8 +27,8 @@ jobs:
         run: bun run build
         env:
           VITE_BASE: /relay/
-          # Public WSS relay address. Update this when the tunnel changes.
-          VITE_RELAY_URL: https://boots-guests-milton-graduated.trycloudflare.com
+          VITE_RELAY_MODE: ntfy
+          VITE_NTFY_URL: https://ntfy.envs.net
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
