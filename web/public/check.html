@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Relay host check</title>
+    <style>
+      :root { color-scheme: dark; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+      body { margin: 0; padding: 20px; background: #0b0d10; color: #e8edf2; }
+      main { max-width: 760px; margin: 0 auto; }
+      h1 { font-size: 22px; margin: 0 0 8px; }
+      p { color: #a9b4bf; line-height: 1.45; margin: 0 0 16px; }
+      button { background: #3b82f6; color: white; border: 0; border-radius: 8px; padding: 10px 14px; font-size: 15px; font-weight: 600; cursor: pointer; }
+      button:disabled { opacity: 0.6; cursor: default; }
+      #summary { width: 100%; min-height: 92px; margin-top: 14px; box-sizing: border-box; background: #11161c; color: #dbe4ec; border: 1px solid #26303a; border-radius: 8px; padding: 10px; font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
+      .row { display: flex; justify-content: space-between; gap: 16px; padding: 9px 0; border-bottom: 1px solid #1c242c; font-size: 14px; }
+      .host { overflow-wrap: anywhere; color: #c8d3dd; }
+      .ok { color: #4ade80; font-weight: 700; white-space: nowrap; }
+      .bad { color: #f87171; font-weight: 700; white-space: nowrap; }
+      .pending { color: #94a3b8; white-space: nowrap; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Relay host check</h1>
+      <p>This page tests which web addresses this Chromebook can open. Wait for every test to finish, then copy the results and send them back.</p>
+      <button id="run" type="button">Run test again</button>
+      <div id="rows"></div>
+      <textarea id="summary" readonly aria-label="Test results"></textarea>
+    </main>
+    <script>
+      const targets = [
+        ["Baseline example.com", "https://example.com/"],
+        ["GitHub Pages (this site)", "https://rhino428.github.io/relay/"],
+        ["Render site", "https://render.com/"],
+        ["Render dashboard", "https://dashboard.render.com/"],
+        ["Render app host", "https://relay-rhino428.onrender.com/api/health"],
+        ["Vercel", "https://vercel.com/"],
+        ["Vercel app host", "https://relay-rhino428.vercel.app/"],
+        ["Netlify", "https://www.netlify.com/"],
+        ["Netlify app host", "https://relay-rhino428.netlify.app/"],
+        ["Cloudflare dashboard", "https://dash.cloudflare.com/"],
+        ["Cloudflare Pages host", "https://relay-rhino428.pages.dev/"],
+        ["Cloudflare Workers host", "https://relay-rhino428.workers.dev/"],
+        ["Deno", "https://deno.com/"],
+        ["Deno Deploy host", "https://relay-rhino428.deno.dev/"],
+        ["Railway", "https://railway.com/"],
+        ["Railway app host", "https://relay-rhino428.up.railway.app/"],
+        ["Fly.io", "https://fly.io/"],
+        ["Koyeb", "https://www.koyeb.com/"],
+        ["Heroku", "https://www.heroku.com/"],
+        ["GitHub Codespaces", "https://codespaces.new/"],
+        ["GitHub Codespace host", "https://relay-rhino428.app.github.dev/"],
+        ["ntfy.sh", "https://ntfy.sh/"],
+        ["EMQX MQTT broker", "https://broker.emqx.io/"],
+        ["freebuff.site (known blocked)", "https://relay-signal-6g33wd.freebuff.site/"],
+        ["trycloudflare.com", "https://boots-guests-milton-graduated.trycloudflare.com/api/health"],
+        ["serveo.net", "https://serveo.net/"],
+        ["localhost.run", "https://localhost.run/"],
+        ["loca.lt", "https://loca.lt/"],
+      ];
+      const rows = document.getElementById("rows");
+      const summary = document.getElementById("summary");
+      const runButton = document.getElementById("run");
+      async function probe(url) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 6000);
+        try {
+          await fetch(url, { mode: "no-cors", cache: "no-store", redirect: "follow", signal: controller.signal });
+          return true;
+        } catch { return false; } finally { clearTimeout(timer); }
+      }
+      async function run() {
+        runButton.disabled = true;
+        rows.innerHTML = "";
+        summary.value = "Testing...";
+        const results = targets.map(([name, url]) => ({ name, url, state: "pending" }));
+        const elements = results.map((item) => {
+          const row = document.createElement("div");
+          row.className = "row";
+          const left = document.createElement("span");
+          left.className = "host";
+          left.textContent = `${item.name} — ${item.url}`;
+          const right = document.createElement("span");
+          right.className = "pending";
+          right.textContent = "testing...";
+          row.append(left, right);
+          rows.appendChild(row);
+          return right;
+        });
+        await Promise.all(results.map(async (item, index) => {
+          const ok = await probe(item.url);
+          item.state = ok ? "allowed" : "blocked";
+          elements[index].className = ok ? "ok" : "bad";
+          elements[index].textContent = ok ? "ALLOWED" : "BLOCKED";
+        }));
+        summary.value = results.map((item) => `${item.state === "allowed" ? "OK     " : "BLOCKED"} ${item.url}`).join("\n");
+        runButton.disabled = false;
+      }
+      runButton.addEventListener("click", run);
+      run();
+    </script>
+  </body>
+</html>
