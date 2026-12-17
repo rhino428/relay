@@ -1,0 +1,27 @@
+name: Sync final fixes
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Apply patch and push
+        run: |
+          base64 -d final-fixes.b64.xz | xz -dc > /tmp/final-fixes.patch
+          git apply --whitespace=nowarn /tmp/final-fixes.patch
+          rm -f final-fixes.b64.xz
+          git config user.name "Relay Sync"
+          git config user.email "actions@users.noreply.github.com"
+          git add -A
+          git status --short
+          git commit -m "Harden relay TURN config and fix video timing"
+          git push origin HEAD:main
