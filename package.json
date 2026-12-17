@@ -7,7 +7,7 @@
     "dev": "bun run scripts/dev.ts",
     "dev:server": "bun run server/index.ts",
     "dev:web": "bun --bun vite",
-    "build": "bun --bun vite build",
+    "build": "bun run scripts/make-icons.ts && bun --bun vite build",
     "start": "bun run server/index.ts",
     "typecheck": "bun ./node_modules/typescript/bin/tsc --noEmit"
   },
