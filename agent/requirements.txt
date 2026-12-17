@@ -1,0 +1,5 @@
+aiortc>=1.17.0
+mss>=9.0.1
+pillow>=10.0.0
+pynput>=1.7.7
+websockets>=12.0
