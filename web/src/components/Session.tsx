@@ -154,7 +154,7 @@ export function Session({
   onExit,
 }: SessionProps) {
   const sessionRef = useRef<HTMLDivElement>(null);
-  const stageRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLButtonElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const dcRef = useRef<RTCDataChannel | null>(null);
@@ -203,6 +203,7 @@ export function Session({
   const pendingMoveRef = useRef<{ x: number; y: number } | null>(null);
   const moveRafRef = useRef<number | null>(null);
   const lastPongRef = useRef(0);
+  const lastTouchRef = useRef(0);
 
   // Keep the ICE list from when the session opened. A signaling reconnect must
   // not restart a working peer link.
@@ -815,6 +816,10 @@ export function Session({
     let lastY = 0;
     let longPressTimer = 0;
     let longPressFired = false;
+    // Pointer events are the first choice for touch and pen. Touch events stay
+    // as a backup for browsers that do not send pointer events.
+    let owner: "touch" | "pointer" | null = null;
+    const pointers = new Map<number, { x: number; y: number }>();
 
     const toPoint = (clientX: number, clientY: number) => {
       const area = getVideoArea();
@@ -870,8 +875,153 @@ export function Session({
       y: (touches[0].clientY + touches[1].clientY) / 2,
     });
 
+    const pointerCentroid = () => {
+      const list = [...pointers.values()];
+      const a = list[0] ?? { x: 0, y: 0 };
+      const b = list[1] ?? a;
+      return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    };
+
+    const sendScroll = (dx: number, dy: number) => {
+      scrollX += dx;
+      scrollY += dy;
+      const step = 45;
+      const stepsX = Math.trunc(scrollX / step);
+      const stepsY = Math.trunc(scrollY / step);
+      if (stepsX === 0 && stepsY === 0) return;
+      scrollX -= stepsX * step;
+      scrollY -= stepsY * step;
+      sendControl({
+        t: "m",
+        k: "mw",
+        dx: Math.max(-10, Math.min(10, -stepsX)),
+        dy: Math.max(-10, Math.min(10, -stepsY)),
+      });
+    };
+
+    const startLongPress = () => {
+      clearLongPress();
+      longPressTimer = window.setTimeout(() => {
+        longPressTimer = 0;
+        if (!active || moved) return;
+        if (fireRightClick(lastX, lastY)) {
+          longPressFired = true;
+          active = false;
+        }
+      }, 500);
+    };
+
+    const onPointerDown = (event: PointerEvent) => {
+      if (phaseRef.current !== "live" || event.pointerType === "mouse") return;
+      if (owner === "touch") return;
+      if (owner === null) owner = "pointer";
+      if (owner !== "pointer") return;
+      event.preventDefault();
+      try {
+        stage.setPointerCapture(event.pointerId);
+      } catch {
+        // Pointer capture can be refused if the pointer is already gone.
+      }
+      pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (pointers.size === 1) {
+        active = true;
+        longPressFired = false;
+        twoFingerStart = 0;
+        startX = event.clientX;
+        startY = event.clientY;
+        lastX = event.clientX;
+        lastY = event.clientY;
+        startTime = performance.now();
+        moved = false;
+        moveTo(event.clientX, event.clientY);
+        startLongPress();
+      } else if (pointers.size === 2) {
+        active = false;
+        clearLongPress();
+        twoFingerStart = performance.now();
+        twoFingerMoved = false;
+        scrollX = 0;
+        scrollY = 0;
+        const center = pointerCentroid();
+        prevX = center.x;
+        prevY = center.y;
+        twoStartX = center.x;
+        twoStartY = center.y;
+      }
+    };
+
+    const onPointerMove = (event: PointerEvent) => {
+      if (owner !== "pointer" || !pointers.has(event.pointerId)) return;
+      if (event.cancelable) event.preventDefault();
+      pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (pointers.size === 1 && active) {
+        lastX = event.clientX;
+        lastY = event.clientY;
+        if (Math.hypot(event.clientX - startX, event.clientY - startY) > 10) {
+          if (!moved) {
+            moved = true;
+            clearLongPress();
+          }
+        }
+        moveTo(event.clientX, event.clientY);
+      } else if (pointers.size >= 2) {
+        const center = pointerCentroid();
+        const dx = center.x - prevX;
+        const dy = center.y - prevY;
+        prevX = center.x;
+        prevY = center.y;
+        if (Math.hypot(center.x - twoStartX, center.y - twoStartY) > 10) {
+          twoFingerMoved = true;
+        }
+        sendScroll(dx, dy);
+      }
+    };
+
+    const finishPointer = (event: PointerEvent, cancelled: boolean) => {
+      if (owner !== "pointer" || !pointers.has(event.pointerId)) return;
+      pointers.delete(event.pointerId);
+      lastTouchRef.current = performance.now();
+      clearLongPress();
+      if (pointers.size === 0) {
+        if (!cancelled) {
+          if (active) {
+            active = false;
+            const duration = performance.now() - startTime;
+            if (!moved && !longPressFired && duration < 450) {
+              const point = toPoint(lastX, lastY);
+              if (point) {
+                clearPendingMove();
+                sendControl({ t: "m", k: "md", b: 0, x: point.x, y: point.y });
+                sendControl({ t: "m", k: "mu", b: 0 });
+              }
+            }
+          } else if (twoFingerStart > 0) {
+            const duration = performance.now() - twoFingerStart;
+            twoFingerStart = 0;
+            if (!twoFingerMoved && duration < 400) {
+              fireRightClick(prevX, prevY);
+            }
+          }
+        } else {
+          active = false;
+          twoFingerStart = 0;
+          clearPendingMove();
+        }
+        longPressFired = false;
+        owner = null;
+      } else if (pointers.size === 1) {
+        // One finger lifted after a two-finger gesture: do not treat it as a tap.
+        active = false;
+      }
+    };
+
+    const onPointerUp = (event: PointerEvent) => finishPointer(event, false);
+    const onPointerCancel = (event: PointerEvent) => finishPointer(event, true);
+
     const onTouchStart = (event: TouchEvent) => {
-      if (phaseRef.current !== "live") return;
+      if (phaseRef.current !== "live" || owner === "pointer") return;
+      if (owner === null) owner = "touch";
+      if (owner !== "touch") return;
       event.preventDefault();
       const touches = event.touches;
       if (touches.length === 1) {
@@ -886,15 +1036,7 @@ export function Session({
         startTime = performance.now();
         moved = false;
         moveTo(touch.clientX, touch.clientY);
-        clearLongPress();
-        longPressTimer = window.setTimeout(() => {
-          longPressTimer = 0;
-          if (!active || moved) return;
-          if (fireRightClick(lastX, lastY)) {
-            longPressFired = true;
-            active = false;
-          }
-        }, 500);
+        startLongPress();
       } else if (touches.length === 2) {
         active = false;
         clearLongPress();
@@ -911,8 +1053,8 @@ export function Session({
     };
 
     const onTouchMove = (event: TouchEvent) => {
-      if (phaseRef.current !== "live") return;
-      event.preventDefault();
+      if (phaseRef.current !== "live" || owner !== "touch") return;
+      if (event.cancelable) event.preventDefault();
       const touches = event.touches;
       if (touches.length === 1 && active) {
         const touch = touches[0];
@@ -934,27 +1076,13 @@ export function Session({
         if (Math.hypot(center.x - twoStartX, center.y - twoStartY) > 10) {
           twoFingerMoved = true;
         }
-        scrollX += dx;
-        scrollY += dy;
-        const step = 45;
-        const stepsX = Math.trunc(scrollX / step);
-        const stepsY = Math.trunc(scrollY / step);
-        if (stepsX !== 0 || stepsY !== 0) {
-          scrollX -= stepsX * step;
-          scrollY -= stepsY * step;
-          sendControl({
-            t: "m",
-            k: "mw",
-            dx: Math.max(-10, Math.min(10, -stepsX)),
-            dy: Math.max(-10, Math.min(10, -stepsY)),
-          });
-        }
+        sendScroll(dx, dy);
       }
     };
 
     const onTouchEnd = (event: TouchEvent) => {
-      if (phaseRef.current !== "live") return;
-      event.preventDefault();
+      if (phaseRef.current !== "live" || owner !== "touch") return;
+      if (event.cancelable) event.preventDefault();
       const remaining = event.touches.length;
       clearLongPress();
       if (remaining === 0) {
@@ -981,22 +1109,38 @@ export function Session({
         // One finger lifted after a two-finger gesture: do not treat it as a tap.
         active = false;
       }
+      if (remaining === 0) {
+        lastTouchRef.current = performance.now();
+        longPressFired = false;
+        owner = null;
+      }
     };
 
     const onTouchCancel = () => {
+      if (owner !== "touch") return;
       active = false;
       twoFingerStart = 0;
       longPressFired = false;
       clearLongPress();
       clearPendingMove();
+      lastTouchRef.current = performance.now();
+      owner = null;
     };
 
+    stage.addEventListener("pointerdown", onPointerDown, { passive: false });
+    stage.addEventListener("pointermove", onPointerMove, { passive: false });
+    stage.addEventListener("pointerup", onPointerUp, { passive: false });
+    stage.addEventListener("pointercancel", onPointerCancel, { passive: false });
     stage.addEventListener("touchstart", onTouchStart, { passive: false });
     stage.addEventListener("touchmove", onTouchMove, { passive: false });
     stage.addEventListener("touchend", onTouchEnd, { passive: false });
     stage.addEventListener("touchcancel", onTouchCancel, { passive: false });
     return () => {
       clearLongPress();
+      stage.removeEventListener("pointerdown", onPointerDown);
+      stage.removeEventListener("pointermove", onPointerMove);
+      stage.removeEventListener("pointerup", onPointerUp);
+      stage.removeEventListener("pointercancel", onPointerCancel);
       stage.removeEventListener("touchstart", onTouchStart);
       stage.removeEventListener("touchmove", onTouchMove);
       stage.removeEventListener("touchend", onTouchEnd);
@@ -1004,8 +1148,9 @@ export function Session({
     };
   }, [getVideoArea, sendControl]);
 
-  const handleStageMouseMove = (event: ReactMouseEvent<HTMLDivElement>) => {
+  const handleStageMouseMove = (event: ReactMouseEvent<HTMLButtonElement>) => {
     if (phaseRef.current !== "live") return;
+    if (performance.now() - lastTouchRef.current < 700) return;
 
     if (mouseModeRef.current === "game") {
       if (document.pointerLockElement !== stageRef.current) return;
@@ -1042,8 +1187,9 @@ export function Session({
     }
   };
 
-  const handleStageMouseDown = (event: ReactMouseEvent<HTMLDivElement>) => {
+  const handleStageMouseDown = (event: ReactMouseEvent<HTMLButtonElement>) => {
     if (phaseRef.current !== "live" || event.button > 2) return;
+    if (performance.now() - lastTouchRef.current < 700) return;
 
     if (mouseModeRef.current === "game") {
       event.preventDefault();
@@ -1130,7 +1276,8 @@ export function Session({
 
   return (
     <div className="session" ref={sessionRef}>
-      <div
+      <button
+        type="button"
         className="session__stage"
         ref={stageRef}
         tabIndex={-1}
@@ -1166,7 +1313,7 @@ export function Session({
           alt=""
           draggable={false}
         />
-      </div>
+      </button>
 
       <header className="session-bar">
         <div className="bar__identity">
