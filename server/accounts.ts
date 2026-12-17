@@ -303,6 +303,11 @@ export class AccountsStore {
         PRIMARY KEY (device_id, user_id)
       );
 
+      CREATE TABLE IF NOT EXISTS owner_devices (
+        device_id TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+        paired_at INTEGER NOT NULL
+      );
+
       CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
       CREATE INDEX IF NOT EXISTS idx_shares_user ON device_shares(user_id);
     `);
@@ -783,6 +788,9 @@ export class AccountsStore {
         "UPDATE device_shares SET revoked_at = ? WHERE device_id = ? AND revoked_at IS NULL",
       )
       .run(timestamp, deviceId);
+    this.db
+      .query("DELETE FROM owner_devices WHERE device_id = ?")
+      .run(deviceId);
     return code;
   }
 
@@ -790,8 +798,7 @@ export class AccountsStore {
     return this.getDeviceRow(deviceId)?.host_code ?? null;
   }
 
-  redeemHostCode(codeInput: string, userId: string): DeviceRecord {
-    this.requireActiveUser(userId);
+  private requireDeviceByHostCode(codeInput: string): DeviceRow {
     const code = normalizeHostCode(codeInput);
     if (!code) {
       throw new AccountError(400, "invalid_pairing_code", "Enter a pairing code.");
@@ -806,6 +813,12 @@ export class AccountsStore {
         "That pairing code is not valid. Check the code on the host PC.",
       );
     }
+    return row;
+  }
+
+  redeemHostCode(codeInput: string, userId: string): DeviceRecord {
+    this.requireActiveUser(userId);
+    const row = this.requireDeviceByHostCode(codeInput);
     const timestamp = now();
     this.db
       .query(
@@ -816,6 +829,17 @@ export class AccountsStore {
            revoked_at = NULL`,
       )
       .run(row.id, userId, timestamp);
+    return toDevice(row);
+  }
+
+  redeemHostCodeForOwner(codeInput: string): DeviceRecord {
+    const row = this.requireDeviceByHostCode(codeInput);
+    this.db
+      .query(
+        `INSERT INTO owner_devices (device_id, paired_at) VALUES (?, ?)
+         ON CONFLICT(device_id) DO UPDATE SET paired_at = excluded.paired_at`,
+      )
+      .run(row.id, now());
     return toDevice(row);
   }
 
@@ -1020,6 +1044,28 @@ export class AccountsStore {
       .all(userId, userId, userId) as (DeviceRow & {
       owner_username: string | null;
       permission: "owner" | Permission;
+    })[];
+    return rows.map((row) => ({
+      id: row.id,
+      ownerUserId: row.owner_user_id,
+      ownerUsername: row.owner_username,
+      permission: row.permission,
+      info: toDevice(row).info,
+      pairedAt: row.paired_at,
+    }));
+  }
+
+  listOwnerDevices(): DeviceListItem[] {
+    const rows = this.db
+      .query(
+        `SELECT d.*, NULL AS owner_username, 'owner' AS permission
+         FROM devices d
+         JOIN owner_devices o ON o.device_id = d.id
+         ORDER BY o.paired_at ASC`,
+      )
+      .all() as (DeviceRow & {
+      owner_username: string | null;
+      permission: "owner";
     })[];
     return rows.map((row) => ({
       id: row.id,

@@ -9,7 +9,6 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { padCount } from "../lib/format";
-import { relayAgentExtraArgs, relayHttpUrl } from "../lib/relay";
 import type { RelayMode } from "../lib/relay";
 import type { Device, ThemeId, UserInfo } from "../types";
 import { AccessCodesPanel } from "./AccessCodesPanel";
@@ -72,8 +71,6 @@ export function Dashboard({
 }: DashboardProps) {
   const [setupOpen, setSetupOpen] = useState(false);
   const hasDevices = devices.length > 0;
-  const agentServerUrl = relayHttpUrl(mode);
-  const agentExtraArgs = relayAgentExtraArgs(mode);
   const setupVisible = !hasDevices || setupOpen;
   const onlineCount = devices.filter((device) => device.online).length;
 
@@ -198,9 +195,7 @@ export function Dashboard({
             </div>
           ) : null}
 
-          {setupVisible ? (
-            <SetupPanel serverUrl={agentServerUrl} extraArgs={agentExtraArgs} />
-          ) : null}
+          {setupVisible ? <SetupPanel /> : null}
         </section>
 
         <section className="prefs" aria-label="Pairing, appearance and access">
@@ -208,6 +203,7 @@ export function Dashboard({
             <PairingPanel
               accessKey={accessKey}
               user={user}
+              isOwner={isOwner}
               mode={mode}
               onConnect={onConnect}
             />

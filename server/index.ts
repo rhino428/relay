@@ -321,7 +321,24 @@ function devicesForClient(ws: ServerWebSocket<WSData>): unknown[] {
       };
     });
   }
-  return listDevices();
+  const online = listDevices();
+  if (ws.data.authKind !== "legacy") return online;
+  const saved = store.listOwnerDevices();
+  if (saved.length === 0) return online;
+  const byId = new Map<string, unknown>();
+  for (const device of online) {
+    const entry = device as { id?: unknown };
+    if (typeof entry.id === "string") byId.set(entry.id, device);
+  }
+  for (const item of saved) {
+    if (byId.has(item.id)) continue;
+    const entry = agents.get(item.id);
+    byId.set(item.id, {
+      ...storedDevice(item.id, item.info, Boolean(entry), entry?.busy ?? false),
+      permission: item.permission,
+    });
+  }
+  return Array.from(byId.values());
 }
 
 function broadcastDevices(): void {
@@ -866,15 +883,17 @@ async function handleApi(request: Request, url: URL, ip: string): Promise<Respon
   }
 
   if (path === "/api/pair" && request.method === "POST") {
-    if (!auth.user) {
+    if (!auth.master && !auth.user) {
       return apiError(
-        new AccountError(401, "unauthorized", "Enter your personal access code to pair a PC."),
+        new AccountError(401, "unauthorized", "Sign in with an access code to pair a PC."),
       );
     }
     try {
       const body = await readJsonBody(request);
       const code = typeof body.code === "string" ? body.code : "";
-      const device = store.redeemHostCode(code, auth.user.id);
+      const device = auth.master
+        ? store.redeemHostCodeForOwner(code)
+        : store.redeemHostCode(code, auth.user!.id);
       broadcastDevices();
       const entry = agents.get(device.id);
       return apiJson({
@@ -970,7 +989,7 @@ const server = Bun.serve<WSData>({
       let authed = safeEqual(providedKey, ACCESS_KEY);
       let authKind: AuthKind = "legacy";
       let userId: string | null = null;
-      if (!authed && roleParam === "web") {
+      if (!authed) {
         const user = store.findUserByAccessCode(rawKey);
         if (user) {
           authed = true;

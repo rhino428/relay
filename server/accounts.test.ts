@@ -257,6 +257,23 @@ describe("host pairing codes", () => {
     expect(store.getDeviceAccess(theo.id, "pc-fin-123")).toBe("control");
   });
 
+  test("the relay owner can pair a PC and the pairing is cleared by a new host code", async () => {
+    store.registerDevice({ deviceId: "pc-friend-123", info: { name: "Gage PC" } });
+    const code = store.ensureHostCode("pc-friend-123");
+    expect(store.redeemHostCodeForOwner(code).id).toBe("pc-friend-123");
+    expect(store.listOwnerDevices().map((item) => item.id)).toEqual([
+      "pc-friend-123",
+    ]);
+    expect(store.listOwnerDevices()[0]?.permission).toBe("owner");
+    expect(() => store.redeemHostCodeForOwner("ZZZZ-9999")).toThrow(
+      AccountError,
+    );
+    const rotated = store.rotateHostCode("pc-friend-123");
+    expect(rotated).not.toBe(code);
+    expect(store.listOwnerDevices()).toEqual([]);
+    expect(store.redeemHostCodeForOwner(rotated).id).toBe("pc-friend-123");
+  });
+
   test("a paired PC is remembered for that personal access code after a restart", async () => {
     const dir = mkdtempSync(join(tmpdir(), "relay-pair-remember-"));
     const dbPath = join(dir, "relay.sqlite");

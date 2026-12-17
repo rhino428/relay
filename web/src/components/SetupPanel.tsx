@@ -1,16 +1,6 @@
 import { Terminal } from "lucide-react";
-import { CopyButton } from "./CopyButton";
 
-const INSTALL_COMMAND = "cd agent\npip install -r requirements.txt";
-
-type SetupPanelProps = {
-  serverUrl: string;
-  extraArgs?: string;
-};
-
-export function SetupPanel({ serverUrl, extraArgs = "" }: SetupPanelProps) {
-  const runCommand = `python agent.py --server ${serverUrl}${extraArgs}`;
-
+export function SetupPanel() {
   return (
     <section className="setup" aria-labelledby="setup-title">
       <div className="setup__steps">
@@ -19,41 +9,31 @@ export function SetupPanel({ serverUrl, extraArgs = "" }: SetupPanelProps) {
           Bring your PC online
         </h3>
         <p className="setup__lede">
-          Run Relay Agent on the host computer. It shows a pairing code in its
-          window. Enter that code in the Pair a home PC panel below to control
-          it.
+          Run Start-Host.bat on the PC you want to control. It connects
+          automatically and shows a pairing code in its window.
         </p>
 
         <ol className="steps">
           <li className="step">
             <span className="step__num">1</span>
             <div className="step__content">
-              <h4 className="step__title">Run Relay Agent on the host PC</h4>
+              <h4 className="step__title">Open the Relay folder on the host PC</h4>
               <p className="step__text">
-                On Windows, open <code>release\Relay-Agent.exe</code>. From
-                source, install the Python requirements (Python 3.10 or newer)
-                and run the agent.
+                Extract the whole Relay Host pack or Relay folder first. It
+                already contains Relay Agent and the server settings.
               </p>
-              <div className="code-block">
-                <code>{INSTALL_COMMAND}</code>
-                <CopyButton text={INSTALL_COMMAND} label="Copy" />
-              </div>
             </div>
           </li>
 
           <li className="step">
             <span className="step__num">2</span>
             <div className="step__content">
-              <h4 className="step__title">Start it and find the pairing code</h4>
+              <h4 className="step__title">Double-click Start-Host.bat</h4>
               <p className="step__text">
-                The agent connects with the relay key and shows a pairing code.
-                Use N + Enter in its window for a new code, or S + Enter to stop
-                the current browser session.
+                A black window opens. The PC goes online on its own and the
+                window shows a pairing code. Keep that window open. No Python
+                or commands are needed.
               </p>
-              <div className="code-block">
-                <code>{runCommand}</code>
-                <CopyButton text={runCommand} label="Copy" />
-              </div>
             </div>
           </li>
 
@@ -62,8 +42,8 @@ export function SetupPanel({ serverUrl, extraArgs = "" }: SetupPanelProps) {
             <div className="step__content">
               <h4 className="step__title">Pair it from this page</h4>
               <p className="step__text">
-                Sign in with your personal access code, enter the pairing code
-                in the Pair a home PC panel, then press Connect.
+                Type the pairing code in the Pair a home PC panel below, press
+                Pair PC, then press Connect.
               </p>
             </div>
           </li>
@@ -77,21 +57,14 @@ export function SetupPanel({ serverUrl, extraArgs = "" }: SetupPanelProps) {
             <i />
             <i />
           </span>
-          <span className="terminal__title">relay-agent — example session</span>
+          <span className="terminal__title">Relay Host — example window</span>
           <Terminal size={14} className="terminal__icon" />
         </div>
 
         <div className="terminal__body" aria-hidden="true">
           <div>
-            <span className="t-prompt">$</span>{" "}
-            <span className="t-cmd">
-              python agent.py --server {serverUrl}
-              {extraArgs}
-            </span>
-          </div>
-          <div>
-            <span className="t-dim">Relay key:</span>{" "}
-            <span className="t-dim">••••••••</span>
+            <span className="t-prompt">C:\Relay-Host&gt;</span>{" "}
+            <span className="t-cmd">Start-Host.bat</span>
           </div>
           <div className="t-gap">
             <span className="t-label">[relay]</span> Relay agent v0.1.0

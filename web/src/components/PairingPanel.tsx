@@ -2,7 +2,6 @@ import {
   ArrowRight,
   CheckCircle2,
   CircleAlert,
-  KeyRound,
   Link2,
   LoaderCircle,
 } from "lucide-react";
@@ -14,6 +13,7 @@ import type { Device, UserInfo } from "../types";
 type PairingPanelProps = {
   accessKey: string;
   user: UserInfo | null;
+  isOwner: boolean;
   mode: RelayMode;
   onConnect: (device: Device) => void;
 };
@@ -21,6 +21,7 @@ type PairingPanelProps = {
 export function PairingPanel({
   accessKey,
   user,
+  isOwner,
   mode,
   onConnect,
 }: PairingPanelProps) {
@@ -30,8 +31,9 @@ export function PairingPanel({
   const [paired, setPaired] = useState<Device | null>(null);
 
   const isChromebook = mode === "chromebook";
+  const canPair = Boolean(user) || isOwner;
   const canSubmit =
-    Boolean(user) && !isChromebook && !busy && code.trim().length >= 4;
+    canPair && !isChromebook && !busy && code.trim().length >= 4;
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -69,16 +71,6 @@ export function PairingPanel({
         only need to pair once.
       </p>
 
-      {!user ? (
-        <p className="panel-note">
-          <KeyRound size={15} />
-          <span>
-            You are signed in as the relay owner. Sign in with a personal
-            access code to pair a PC.
-          </span>
-        </p>
-      ) : null}
-
       {isChromebook ? (
         <p className="panel-note panel-note--warn">
           <CircleAlert size={15} />
@@ -107,7 +99,7 @@ export function PairingPanel({
             autoCapitalize="characters"
             spellCheck={false}
             maxLength={16}
-            disabled={!user || isChromebook}
+            disabled={!canPair || isChromebook}
           />
           <button
             type="submit"
