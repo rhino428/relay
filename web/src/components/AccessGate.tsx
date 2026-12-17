@@ -1,0 +1,210 @@
+import {
+  AppWindow,
+  ArrowRight,
+  CircleAlert,
+  Eye,
+  EyeOff,
+  KeyRound,
+  LoaderCircle,
+  LockKeyhole,
+  Monitor,
+  ShieldCheck,
+  WifiOff,
+} from "lucide-react";
+import { useState } from "react";
+import type { FormEvent } from "react";
+import type { ConnectionStatus } from "../types";
+import { Brand } from "./Brand";
+
+type AccessGateProps = {
+  initialKey: string;
+  status: ConnectionStatus;
+  notice: string | null;
+  onSubmit: (key: string) => void;
+  onClearNotice: () => void;
+};
+
+export function AccessGate({
+  initialKey,
+  status,
+  notice,
+  onSubmit,
+  onClearNotice,
+}: AccessGateProps) {
+  const [value, setValue] = useState(initialKey);
+  const [showKey, setShowKey] = useState(false);
+
+  const connecting = status === "connecting";
+  const offline = status === "offline";
+  const canSubmit = value.trim().length > 0 && !connecting;
+
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!canSubmit) return;
+    onSubmit(value);
+  };
+
+  let buttonLabel = "Unlock control room";
+  if (connecting) buttonLabel = "Linking to relay";
+  else if (offline) buttonLabel = "Retry connection";
+
+  return (
+    <div className="gate">
+      <div className="gate__ambient" aria-hidden="true" />
+      <div className="gate__ambient gate__ambient--cool" aria-hidden="true" />
+
+      <header className="gate__header">
+        <Brand />
+        <span className="gate__meta">WEBRTC · PRIVATE BY DESIGN</span>
+      </header>
+
+      <main className="gate__main">
+        <section className="gate__hero">
+          <p className="eyebrow">
+            <span className="eyebrow__line" />
+            Remote desktop, self-hosted
+          </p>
+          <h1 className="gate__title">
+            Your PC,
+            <em>within reach.</em>
+          </h1>
+          <p className="gate__lede">
+            Leave the tower at home. Open a private, low-latency window into
+            your computer from any browser. Your screen, your mouse, your
+            keyboard — streamed live.
+          </p>
+
+          <div className="diagram" aria-hidden="true">
+            <div className="diagram__node">
+              <span className="diagram__icon">
+                <Monitor size={17} />
+              </span>
+              <span className="diagram__copy">
+                <strong>Home PC</strong>
+                <small>Host agent</small>
+              </span>
+            </div>
+            <div className="diagram__wire">
+              <span>encrypted stream</span>
+              <i />
+            </div>
+            <div className="diagram__node">
+              <span className="diagram__icon">
+                <AppWindow size={17} />
+              </span>
+              <span className="diagram__copy">
+                <strong>This browser</strong>
+                <small>Live control</small>
+              </span>
+            </div>
+          </div>
+        </section>
+
+        <section className="gate__panel">
+          <form className="access-card" onSubmit={handleSubmit}>
+            <div className="access-card__top">
+              <span className="mono-label">Access key</span>
+              <span className="access-card__lock">
+                <LockKeyhole size={16} />
+              </span>
+            </div>
+            <h2>Open your control room</h2>
+            <p className="access-card__intro">
+              Enter the access key from your Relay server window. You only need
+              to do this once on this browser.
+            </p>
+
+            <label className="field-label" htmlFor="access-key">
+              Access key
+            </label>
+            <div className={`key-field${notice ? " has-error" : ""}`}>
+              <KeyRound size={17} className="key-field__icon" />
+              <input
+                id="access-key"
+                name="access-key"
+                type={showKey ? "text" : "password"}
+                value={value}
+                onChange={(event) => {
+                  setValue(event.target.value);
+                  if (notice) onClearNotice();
+                }}
+                placeholder="XXXX-XXXX"
+                autoComplete="off"
+                autoCapitalize="characters"
+                autoCorrect="off"
+                spellCheck={false}
+                maxLength={128}
+                autoFocus
+              />
+              <button
+                type="button"
+                className="key-field__toggle"
+                onClick={() => setShowKey((current) => !current)}
+                aria-label={showKey ? "Hide access key" : "Show access key"}
+                title={showKey ? "Hide key" : "Show key"}
+              >
+                {showKey ? <EyeOff size={17} /> : <Eye size={17} />}
+              </button>
+            </div>
+
+            {notice ? (
+              <p className="form-message form-message--error" role="alert">
+                <CircleAlert size={15} />
+                <span>{notice}</span>
+              </p>
+            ) : null}
+
+            {connecting ? (
+              <p className="form-message" role="status">
+                <LoaderCircle size={14} className="spin" />
+                <span>Linking to your relay server…</span>
+              </p>
+            ) : null}
+
+            {offline ? (
+              <p className="form-message form-message--warn" role="status">
+                <WifiOff size={15} />
+                <span>
+                  Cannot reach the relay server yet. Make sure it is running.
+                  Retrying automatically.
+                </span>
+              </p>
+            ) : null}
+
+            <button
+              type="submit"
+              className="btn btn--primary btn--wide access-card__submit"
+              disabled={!canSubmit}
+            >
+              {connecting ? (
+                <>
+                  <LoaderCircle size={17} className="spin" />
+                  {buttonLabel}
+                </>
+              ) : (
+                <>
+                  {buttonLabel}
+                  <ArrowRight size={17} />
+                </>
+              )}
+            </button>
+
+            <p className="access-card__foot">
+              <ShieldCheck size={15} />
+              <span>
+                Your key stays in this browser. Media is encrypted between this
+                browser and your PC.
+              </span>
+            </p>
+          </form>
+        </section>
+      </main>
+
+      <footer className="gate__footer">
+        <span>RELAY v0.1</span>
+        <span className="gate__footer-mid">YOUR MACHINE · YOUR RULES</span>
+        <span>MOUSE · KEYBOARD · VIDEO</span>
+      </footer>
+    </div>
+  );
+}
