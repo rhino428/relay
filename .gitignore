@@ -12,5 +12,6 @@ agent/.venv/
 tools/
 web/public/icons/
 ios/
+data/
 
 .freebuff/
