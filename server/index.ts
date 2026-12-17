@@ -719,13 +719,28 @@ const server = Bun.serve<WSData>({
     }
 
     if (url.pathname === "/api/health") {
+      const headers = {
+        ...SECURITY_HEADERS,
+        "Access-Control-Allow-Origin": "*",
+        "Cache-Control": "no-store",
+      };
+      if (request.method === "OPTIONS") {
+        return new Response(null, {
+          status: 204,
+          headers: {
+            ...headers,
+            "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+            "Access-Control-Allow-Headers": "Cache-Control",
+          },
+        });
+      }
       return Response.json(
         {
           ok: true,
           version: VERSION,
           devicesOnline: agents.size,
         },
-        { headers: { ...SECURITY_HEADERS, "Cache-Control": "no-store" } },
+        { headers },
       );
     }
 
@@ -766,7 +781,14 @@ const server = Bun.serve<WSData>({
             message: "Access key not accepted.",
           }),
         );
-        ws.close(4001, "unauthorized");
+        // Let the rejection reach clients through tunnels before closing.
+        setTimeout(() => {
+          try {
+            ws.close(4001, "unauthorized");
+          } catch {
+            // The client already closed the socket.
+          }
+        }, 250);
         return;
       }
 
@@ -795,6 +817,7 @@ const server = Bun.serve<WSData>({
       }
     },
     message(ws, raw) {
+      if (!ws.data.authed) return;
       handleMessage(ws, raw);
     },
     close(ws) {

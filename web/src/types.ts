@@ -24,6 +24,7 @@ export type ConnectionStatus =
   | "connecting"
   | "connected"
   | "unauthorized"
+  | "rejected"
   | "offline";
 
 export type SignalData =

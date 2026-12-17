@@ -19,16 +19,21 @@ type ServerMessage = {
   reason?: string;
 };
 
-async function relayServerReachable(): Promise<boolean> {
+async function relayServerHealthy(): Promise<boolean> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 2500);
   try {
-    // no-cors gives an opaque response when the server is reachable.
-    await fetch(`${relayHttpUrl()}/api/health`, {
-      mode: "no-cors",
-      cache: "no-store",
+    const response = await fetch(`${relayHttpUrl()}/api/health`, {
+      mode: "cors",
+      signal: controller.signal,
     });
-    return true;
+    if (!response.ok) return false;
+    const data = (await response.json()) as { ok?: boolean };
+    return data.ok === true;
   } catch {
     return false;
+  } finally {
+    window.clearTimeout(timer);
   }
 }
 
@@ -137,16 +142,15 @@ export function useRelaySocket(key: string | null) {
           return;
         }
 
-        // Some tunnels drop the server's close code when a key is rejected.
-        // After a second failed attempt, check whether the server is online.
+        // Some tunnels drop the server's rejection when a key is invalid.
+        // After a second failed attempt, a healthy server means the link was
+        // refused. Keep the saved key so the user can edit it and try again.
         if (!welcomed && failures >= 1 && event.code !== 1000) {
-          failures += 1;
           void (async () => {
-            const reachable = await relayServerReachable();
+            const healthy = await relayServerHealthy();
             if (stopped || wsRef.current !== null) return;
-            if (reachable) {
-              closedByAuth = true;
-              setStatus("unauthorized");
+            if (healthy) {
+              setStatus("rejected");
               setDevices([]);
               return;
             }

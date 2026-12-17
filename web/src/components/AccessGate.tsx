@@ -36,6 +36,7 @@ export function AccessGate({
 
   const connecting = status === "connecting";
   const offline = status === "offline";
+  const rejected = status === "rejected";
   const canSubmit = value.trim().length > 0 && !connecting;
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
@@ -46,7 +47,7 @@ export function AccessGate({
 
   let buttonLabel = "Open Relay";
   if (connecting) buttonLabel = "Linking to relay";
-  else if (offline) buttonLabel = "Retry connection";
+  else if (offline || rejected) buttonLabel = "Retry connection";
 
   return (
     <div className="gate">
@@ -167,6 +168,16 @@ export function AccessGate({
                 <span>
                   Cannot reach the relay server yet. Make sure it is running.
                   Retrying automatically.
+                </span>
+              </p>
+            ) : null}
+
+            {rejected ? (
+              <p className="form-message form-message--error" role="alert">
+                <CircleAlert size={15} />
+                <span>
+                  The relay server is online, but it closed the link. Check your
+                  access key, then try again.
                 </span>
               </p>
             ) : null}
