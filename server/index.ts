@@ -40,6 +40,7 @@ function normalizeKey(value: unknown): string {
 try {
   const envPath = resolve(import.meta.dir, "../.env");
   for (const rawLine of readFileSync(envPath, "utf-8").split(/\r?\n/)) {
+    if (process.env.RELAY_ACCESS_KEY?.trim()) break;
     const line = rawLine.trim();
     if (!line || line.startsWith("#")) continue;
     const eq = line.indexOf("=");
