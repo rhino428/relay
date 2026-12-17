@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { relayWebSocketUrl } from "../lib/relay";
+import { relayHttpUrl, relayWebSocketUrl } from "../lib/relay";
 import type {
   ConnectionStatus,
   Device,
@@ -18,6 +18,19 @@ type ServerMessage = {
   target?: string;
   reason?: string;
 };
+
+async function relayServerReachable(): Promise<boolean> {
+  try {
+    // no-cors gives an opaque response when the server is reachable.
+    await fetch(`${relayHttpUrl()}/api/health`, {
+      mode: "no-cors",
+      cache: "no-store",
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export function useRelaySocket(key: string | null) {
   const [status, setStatus] = useState<ConnectionStatus>(key ? "connecting" : "idle");
@@ -38,6 +51,7 @@ export function useRelaySocket(key: string | null) {
 
     let stopped = false;
     let closedByAuth = false;
+    let welcomed = false;
     let failures = 0;
     let retryTimer: number | undefined;
     let activeSocket: WebSocket | null = null;
@@ -45,9 +59,17 @@ export function useRelaySocket(key: string | null) {
     setStatus("connecting");
     setDevices([]);
 
+    const scheduleRetry = () => {
+      setStatus("offline");
+      const delay = Math.min(1000 * Math.max(1, failures), 5000);
+      failures += 1;
+      retryTimer = window.setTimeout(connect, delay);
+    };
+
     const connect = () => {
       if (stopped) return;
       closedByAuth = false;
+      welcomed = false;
 
       const socket = new WebSocket(relayWebSocketUrl(key));
       activeSocket = socket;
@@ -64,6 +86,7 @@ export function useRelaySocket(key: string | null) {
 
         switch (message.type) {
           case "welcome":
+            welcomed = true;
             failures = 0;
             setIceServers(
               Array.isArray(message.iceServers) ? message.iceServers : [],
@@ -108,15 +131,31 @@ export function useRelaySocket(key: string | null) {
         if (stopped) return;
 
         if (event.code === 4001 || closedByAuth) {
+          closedByAuth = true;
           setStatus("unauthorized");
           setDevices([]);
           return;
         }
 
-        setStatus("offline");
-        const delay = Math.min(1000 * Math.max(1, failures), 5000);
-        failures += 1;
-        retryTimer = window.setTimeout(connect, delay);
+        // Some tunnels drop the server's close code when a key is rejected.
+        // After a second failed attempt, check whether the server is online.
+        if (!welcomed && failures >= 1 && event.code !== 1000) {
+          failures += 1;
+          void (async () => {
+            const reachable = await relayServerReachable();
+            if (stopped || wsRef.current !== null) return;
+            if (reachable) {
+              closedByAuth = true;
+              setStatus("unauthorized");
+              setDevices([]);
+              return;
+            }
+            scheduleRetry();
+          })();
+          return;
+        }
+
+        scheduleRetry();
       };
 
       socket.onerror = () => {
