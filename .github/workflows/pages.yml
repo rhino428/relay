@@ -28,7 +28,7 @@ jobs:
         env:
           VITE_BASE: /relay/
           VITE_RELAY_URL: https://boots-guests-milton-graduated.trycloudflare.com
-          VITE_RELAY_MODE: ntfy
+          VITE_RELAY_MODE: normal
           VITE_NTFY_URL: https://ntfy.envs.net
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
