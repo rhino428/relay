@@ -1,0 +1,950 @@
+#!/usr/bin/env python3
+"""Relay host agent.
+
+Runs on the home PC. It captures the selected screen, streams it to a browser
+over WebRTC, and applies mouse, keyboard and scroll input from the browser.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import ctypes
+import getpass
+import json
+import os
+import platform
+import socket
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Optional
+from urllib.parse import quote, urlparse
+
+import av
+import mss
+from aiortc import (
+    RTCConfiguration,
+    RTCIceServer,
+    RTCPeerConnection,
+    RTCSessionDescription,
+    VideoStreamTrack,
+)
+from aiortc.mediastreams import (
+    VIDEO_CLOCK_RATE,
+    VIDEO_TIME_BASE,
+    MediaStreamError,
+)
+from PIL import Image
+from pynput.keyboard import Controller as KeyboardController
+from pynput.keyboard import KeyCode
+from pynput.mouse import Button
+from pynput.mouse import Controller as MouseController
+
+try:  # websockets >= 13
+    from websockets.asyncio.client import connect as ws_connect
+except ImportError:  # websockets 12
+    from websockets import connect as ws_connect
+
+VERSION = "0.1.0"
+MIN_FPS = 5
+MAX_FPS = 60
+
+
+class AuthError(Exception):
+    """The relay server rejected our access key."""
+
+
+def log(message: str) -> None:
+    print(f"[relay] {message}", flush=True)
+
+
+# ---------------------------------------------------------------------------
+# System information
+# ---------------------------------------------------------------------------
+
+
+def enable_dpi_awareness() -> None:
+    """Keep capture pixels and mouse pixels in the same coordinate space."""
+    if platform.system() != "Windows":
+        return
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)  # per-monitor aware
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
+
+
+def os_label() -> str:
+    system = platform.system()
+    if system == "Windows":
+        try:
+            build = sys.getwindowsversion().build  # type: ignore[attr-defined]
+            return "Windows 11" if build >= 22000 else "Windows 10"
+        except Exception:
+            return "Windows"
+    if system == "Darwin":
+        version = platform.mac_ver()[0]
+        return f"macOS {version}".strip()
+    return f"{system} {platform.release()}".strip()
+
+
+def cpu_label() -> str:
+    if platform.system() == "Windows":
+        try:
+            import winreg
+
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+            ) as key:
+                value, _ = winreg.QueryValueEx(key, "ProcessorNameString")
+                name = " ".join(str(value).split())
+                if name:
+                    return name[:80]
+        except Exception:
+            pass
+    raw = platform.processor() or os.environ.get("PROCESSOR_IDENTIFIER", "")
+    return " ".join(str(raw).split())[:80]
+
+
+def gpu_label() -> str:
+    if platform.system() != "Windows":
+        return ""
+    try:
+        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        result = subprocess.run(
+            [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                "(Get-CimInstance Win32_VideoController | Select-Object -First 1 -ExpandProperty Name)",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=6,
+            creationflags=creation_flags,
+        )
+        return " ".join(result.stdout.split())[:80]
+    except Exception:
+        return ""
+
+
+class _MemoryStatusEx(ctypes.Structure):
+    _fields_ = [
+        ("dwLength", ctypes.c_ulong),
+        ("dwMemoryLoad", ctypes.c_ulong),
+        ("ullTotalPhys", ctypes.c_ulonglong),
+        ("ullAvailPhys", ctypes.c_ulonglong),
+        ("ullTotalPageFile", ctypes.c_ulonglong),
+        ("ullAvailPageFile", ctypes.c_ulonglong),
+        ("ullTotalVirtual", ctypes.c_ulonglong),
+        ("ullAvailVirtual", ctypes.c_ulonglong),
+        ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+    ]
+
+
+def memory_gb() -> int:
+    if platform.system() == "Windows":
+        try:
+            status = _MemoryStatusEx()
+            status.dwLength = ctypes.sizeof(_MemoryStatusEx)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                return int(round(status.ullTotalPhys / (1024**3)))
+        except Exception:
+            pass
+    try:
+        pages = os.sysconf("SC_PHYS_PAGES")
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        return int(round(pages * page_size / (1024**3)))
+    except Exception:
+        return 0
+
+
+def load_device_id() -> str:
+    home = Path(os.environ.get("RELAY_HOME", str(Path.home() / ".relay")))
+    path = home / "device_id"
+    try:
+        existing = path.read_text(encoding="utf-8").strip()
+        if existing and len(existing) <= 64:
+            return existing
+    except OSError:
+        pass
+
+    device_id = f"pc-{uuid.uuid4().hex[:12]}"
+    try:
+        home.mkdir(parents=True, exist_ok=True)
+        path.write_text(device_id, encoding="utf-8")
+    except OSError:
+        pass
+    return device_id
+
+
+def fit_size(width: int, height: int, max_width: int, max_height: int) -> tuple[int, int]:
+    scale = 1.0
+    if max_width > 0:
+        scale = min(scale, max_width / width)
+    if max_height > 0:
+        scale = min(scale, max_height / height)
+    out_w = max(2, int(round(width * scale / 2)) * 2)
+    out_h = max(2, int(round(height * scale / 2)) * 2)
+    return out_w, out_h
+
+
+def pick_monitor(sct: mss.mss, index: int) -> dict[str, int]:
+    monitors = sct.monitors
+    total = len(monitors) - 1
+    if total < 1:
+        raise RuntimeError("No screen was found to capture.")
+    if index <= 0:
+        index = 1
+    if index > total:
+        raise RuntimeError(
+            f"Monitor {index} does not exist. This PC has {total} monitor(s)."
+        )
+    monitor = monitors[index]
+    return {
+        "left": int(monitor["left"]),
+        "top": int(monitor["top"]),
+        "width": int(monitor["width"]),
+        "height": int(monitor["height"]),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Screen capture
+# ---------------------------------------------------------------------------
+
+
+class ScreenTrack(VideoStreamTrack):
+    kind = "video"
+
+    def __init__(
+        self,
+        monitor_index: int,
+        fps: int,
+        max_width: int,
+        max_height: int,
+    ) -> None:
+        super().__init__()
+        self._sct = mss.mss()
+        try:
+            self._region = pick_monitor(self._sct, monitor_index)
+        except Exception:
+            self._sct.close()
+            raise
+        self._fps = max(MIN_FPS, min(MAX_FPS, fps))
+        self._target_size = fit_size(
+            self._region["width"],
+            self._region["height"],
+            max_width,
+            max_height,
+        )
+        self.frames_sent = 0
+
+    @property
+    def region(self) -> dict[str, int]:
+        return self._region
+
+    @property
+    def target_size(self) -> tuple[int, int]:
+        return self._target_size
+
+    @property
+    def fps(self) -> int:
+        return self._fps
+
+    def apply_fps(self, fps: int) -> None:
+        self._fps = max(MIN_FPS, min(MAX_FPS, int(fps)))
+
+    async def next_timestamp(self) -> tuple[int, Any]:
+        """Pace frames at the current cap (aiortc's default timer is fixed)."""
+        if self.readyState != "live":
+            raise MediaStreamError
+        if hasattr(self, "_timestamp"):
+            self._timestamp += int(VIDEO_CLOCK_RATE / self._fps)
+            wait = (
+                self._start + (self._timestamp / VIDEO_CLOCK_RATE) - time.monotonic()
+            )
+            if wait > 0:
+                await asyncio.sleep(wait)
+        else:
+            self._start = time.monotonic()
+            self._timestamp = 0
+        return self._timestamp, VIDEO_TIME_BASE
+
+    async def recv(self) -> av.VideoFrame:
+        if self.readyState != "live":
+            raise MediaStreamError
+
+        pts, time_base = await self.next_timestamp()
+
+        raw = self._sct.grab(self._region)
+        image = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
+        if image.size != self._target_size:
+            image = image.resize(self._target_size, Image.Resampling.BILINEAR)
+
+        frame = av.VideoFrame.from_image(image)
+        frame.pts = pts
+        frame.time_base = time_base
+
+        self.frames_sent += 1
+        return frame
+
+    def stop(self) -> None:
+        try:
+            self._sct.close()
+        except Exception:
+            pass
+        super().stop()
+
+
+# ---------------------------------------------------------------------------
+# Mouse and keyboard injection
+# ---------------------------------------------------------------------------
+
+
+BUTTONS = {
+    0: Button.left,
+    1: Button.middle,
+    2: Button.right,
+}
+
+
+class InputController:
+    def __init__(self, region: dict[str, int]) -> None:
+        self._mouse = MouseController()
+        self._keyboard = KeyboardController()
+        self._region = region
+        self._keys: set[int] = set()
+        self._buttons: set[int] = set()
+
+    def _absolute_point(self, x: float, y: float) -> tuple[int, int]:
+        left = self._region["left"]
+        top = self._region["top"]
+        width = max(1, self._region["width"] - 1)
+        height = max(1, self._region["height"] - 1)
+        nx = max(0.0, min(1.0, float(x)))
+        ny = max(0.0, min(1.0, float(y)))
+        return left + int(round(nx * width)), top + int(round(ny * height))
+
+    def move_absolute(self, x: float, y: float) -> None:
+        self._mouse.position = self._absolute_point(x, y)
+
+    def move_relative(self, dx: float, dy: float) -> None:
+        current_x, current_y = self._mouse.position
+        left = self._region["left"]
+        top = self._region["top"]
+        right = left + self._region["width"] - 1
+        bottom = top + self._region["height"] - 1
+        next_x = int(round(current_x + float(dx) * self._region["width"]))
+        next_y = int(round(current_y + float(dy) * self._region["height"]))
+        self._mouse.position = (
+            max(left, min(right, next_x)),
+            max(top, min(bottom, next_y)),
+        )
+
+    def button(
+        self,
+        button: int,
+        pressed: bool,
+        x: Optional[float] = None,
+        y: Optional[float] = None,
+    ) -> None:
+        target = BUTTONS.get(button)
+        if target is None:
+            return
+        if pressed:
+            if x is not None and y is not None:
+                self.move_absolute(x, y)
+            self._mouse.press(target)
+            self._buttons.add(button)
+        else:
+            try:
+                self._mouse.release(target)
+            finally:
+                self._buttons.discard(button)
+
+    def scroll(self, dx: int, dy: int) -> None:
+        self._mouse.scroll(int(dx), int(dy))
+
+    def key(self, vk: int, pressed: bool) -> None:
+        if vk <= 0 or vk > 255:
+            return
+        if pressed:
+            if vk in self._keys:
+                return
+            self._keyboard.press(KeyCode.from_vk(vk))
+            self._keys.add(vk)
+        else:
+            if vk in self._keys:
+                self._keyboard.release(KeyCode.from_vk(vk))
+                self._keys.discard(vk)
+            else:
+                try:
+                    self._keyboard.release(KeyCode.from_vk(vk))
+                except Exception:
+                    pass
+
+    def release_all(self) -> None:
+        for button in list(self._buttons):
+            target = BUTTONS.get(button)
+            if target is None:
+                continue
+            try:
+                self._mouse.release(target)
+            except Exception:
+                pass
+        self._buttons.clear()
+
+        for vk in list(self._keys):
+            try:
+                self._keyboard.release(KeyCode.from_vk(vk))
+            except Exception:
+                pass
+        self._keys.clear()
+
+    def apply_mouse(self, message: dict[str, Any]) -> None:
+        kind = message.get("k")
+        if kind == "mm":
+            self.move_absolute(float(message.get("x", 0)), float(message.get("y", 0)))
+        elif kind == "mr":
+            self.move_relative(float(message.get("dx", 0)), float(message.get("dy", 0)))
+        elif kind == "md":
+            x = message.get("x")
+            y = message.get("y")
+            self.button(
+                int(message.get("b", 0)),
+                True,
+                None if x is None else float(x),
+                None if y is None else float(y),
+            )
+        elif kind == "mu":
+            self.button(int(message.get("b", 0)), False)
+        elif kind == "mw":
+            self.scroll(int(message.get("dx", 0)), int(message.get("dy", 0)))
+
+
+# ---------------------------------------------------------------------------
+# Relay agent
+# ---------------------------------------------------------------------------
+
+
+class RelayAgent:
+    def __init__(self, args: argparse.Namespace, key: str, device_id: str) -> None:
+        self.server_url = args.server.rstrip("/")
+        self.key = key
+        self.device_id = device_id
+        self.monitor_index = args.monitor
+        self.start_fps = max(MIN_FPS, min(MAX_FPS, args.fps))
+        self.max_width = max(0, args.width)
+        self.max_height = max(0, args.height)
+
+        with mss.mss() as probe:
+            self.monitor = pick_monitor(probe, self.monitor_index)
+        self.stream_size = fit_size(
+            self.monitor["width"],
+            self.monitor["height"],
+            self.max_width,
+            self.max_height,
+        )
+
+        hostname = socket.gethostname()
+        self.name = (args.name or hostname or "Home PC").strip()[:48]
+        self.gpu = gpu_label()
+        self.device = {
+            "id": self.device_id,
+            "name": self.name,
+            "os": os_label(),
+            "hostname": hostname,
+            "version": VERSION,
+            "cpu": cpu_label(),
+            "gpu": self.gpu,
+            "cores": os.cpu_count() or 1,
+            "memoryGb": memory_gb(),
+            "screen": {
+                "width": self.monitor["width"],
+                "height": self.monitor["height"],
+            },
+            "stream": {
+                "width": self.stream_size[0],
+                "height": self.stream_size[1],
+                "fps": self.start_fps,
+            },
+        }
+
+        self.ws: Any = None
+        self.ice_servers: list[dict[str, Any]] = []
+        self.pc: Optional[RTCPeerConnection] = None
+        self.channel: Any = None
+        self.video_track: Optional[ScreenTrack] = None
+        self.input: Optional[InputController] = None
+        self.active_client: Optional[str] = None
+        self._busy = False
+        self._closing_peer = False
+        self._tasks: set[asyncio.Task[Any]] = set()
+        self._last_input_warning = 0.0
+        self._failed_connects = 0
+
+    # -- networking ---------------------------------------------------------
+
+    def ws_url(self) -> str:
+        raw = self.server_url if "://" in self.server_url else f"http://{self.server_url}"
+        parsed = urlparse(raw)
+        scheme = "wss" if parsed.scheme in ("https", "wss") else "ws"
+        host = parsed.netloc or parsed.path
+        base_path = parsed.path.rstrip("/") if parsed.netloc else ""
+        return (
+            f"{scheme}://{host}{base_path}/ws"
+            f"?role=agent&key={quote(self.key, safe='')}"
+        )
+
+    async def send_ws(self, payload: dict[str, Any]) -> None:
+        ws = self.ws
+        if ws is None:
+            return
+        try:
+            await ws.send(json.dumps(payload))
+        except Exception:
+            pass
+
+    async def set_presence(self, busy: bool) -> None:
+        if self._busy == busy:
+            return
+        self._busy = busy
+        await self.send_ws({"type": "presence", "busy": busy})
+
+    def _spawn(self, coro: Any) -> asyncio.Task[Any]:
+        task = asyncio.create_task(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
+
+    # -- session lifecycle --------------------------------------------------
+
+    def _rtc_ice_servers(self) -> list[RTCIceServer]:
+        servers: list[RTCIceServer] = []
+        for server in self.ice_servers:
+            urls = server.get("urls")
+            if not urls:
+                continue
+            kwargs: dict[str, Any] = {"urls": urls}
+            if server.get("username"):
+                kwargs["username"] = server["username"]
+            if server.get("credential"):
+                kwargs["credential"] = server["credential"]
+            try:
+                servers.append(RTCIceServer(**kwargs))
+            except Exception as exc:
+                log(f"ICE server skipped: {exc}")
+        return servers
+
+    async def handle_offer(self, client_id: str, sdp: str) -> None:
+        # A new offer always replaces the old session (retry or takeover).
+        await self.close_peer(notify=True, release_presence=False)
+
+        try:
+            pc = RTCPeerConnection(
+                RTCConfiguration(iceServers=self._rtc_ice_servers())
+            )
+        except Exception as exc:
+            log(f"Could not create peer connection: {exc}")
+            await self.send_ws(
+                {
+                    "type": "signal",
+                    "target": client_id,
+                    "data": {"type": "bye", "reason": "Could not start the session."},
+                }
+            )
+            return
+
+        try:
+            track = ScreenTrack(
+                self.monitor_index,
+                self.start_fps,
+                self.max_width,
+                self.max_height,
+            )
+            input_controller = InputController(track.region)
+        except Exception as exc:
+            await pc.close()
+            log(f"Could not start capture: {exc}")
+            await self.send_ws(
+                {
+                    "type": "signal",
+                    "target": client_id,
+                    "data": {"type": "bye", "reason": f"Capture failed: {exc}"},
+                }
+            )
+            return
+
+        self.pc = pc
+        self.video_track = track
+        self.input = input_controller
+        self.active_client = client_id
+        self._closing_peer = False
+
+        @pc.on("datachannel")
+        def on_datachannel(channel: Any) -> None:
+            if pc is not self.pc:
+                return
+            self.channel = channel
+
+            @channel.on("message")
+            def on_message(message: Any) -> None:
+                if isinstance(message, str):
+                    self.on_control_message(message)
+
+            @channel.on("close")
+            def on_close() -> None:
+                if pc is self.pc and not self._closing_peer:
+                    self._spawn(
+                        self.close_peer(notify=False, release_presence=True)
+                    )
+
+        @pc.on("connectionstatechange")
+        def on_connectionstatechange() -> None:
+            state = pc.connectionState
+            if pc is not self.pc:
+                return
+            if state == "failed":
+                self._spawn(self.close_peer(notify=False, release_presence=True))
+            elif state == "connected":
+                log("Peer link connected.")
+
+        pc.addTrack(track)
+
+        try:
+            await pc.setRemoteDescription(RTCSessionDescription(sdp=sdp, type="offer"))
+            answer = await pc.createAnswer()
+            await pc.setLocalDescription(answer)
+        except Exception as exc:
+            log(f"WebRTC negotiation failed: {exc}")
+            await self.close_peer(notify=False, release_presence=True)
+            return
+
+        if pc is not self.pc or pc.localDescription is None:
+            return
+
+        await self.send_ws(
+            {
+                "type": "signal",
+                "target": client_id,
+                "data": {"type": "answer", "sdp": pc.localDescription.sdp},
+            }
+        )
+        await self.set_presence(True)
+        log(
+            f"Browser connected. Streaming {track.target_size[0]}x{track.target_size[1]} "
+            f"at up to {track.fps} fps. Input is live."
+        )
+
+    async def close_peer(self, notify: bool, release_presence: bool = True) -> None:
+        pc = self.pc
+        channel = self.channel
+        track = self.video_track
+        controller = self.input
+        target = self.active_client
+        if pc is None and track is None and controller is None:
+            if release_presence:
+                await self.set_presence(False)
+            return
+
+        self._closing_peer = True
+        self.pc = None
+        self.channel = None
+        self.video_track = None
+        self.input = None
+        self.active_client = None
+
+        if controller is not None:
+            try:
+                controller.release_all()
+            except Exception:
+                pass
+
+        if channel is not None:
+            try:
+                channel.close()
+            except Exception:
+                pass
+
+        if track is not None:
+            try:
+                track.stop()
+            except Exception:
+                pass
+
+        if pc is not None:
+            try:
+                await pc.close()
+            except Exception:
+                pass
+
+        self._closing_peer = False
+
+        if notify and target and self.ws is not None:
+            await self.send_ws(
+                {
+                    "type": "signal",
+                    "target": target,
+                    "data": {"type": "bye", "reason": "The session ended on the host."},
+                }
+            )
+
+        if release_presence:
+            await self.set_presence(False)
+
+        if pc is not None or track is not None:
+            log("Session closed.")
+
+    # -- browser control messages ------------------------------------------
+
+    def send_channel(self, payload: dict[str, Any]) -> None:
+        channel = self.channel
+        if channel is None:
+            return
+        try:
+            if getattr(channel, "readyState", None) == "open":
+                channel.send(json.dumps(payload))
+        except Exception:
+            pass
+
+    def _warn_input(self, exc: Exception) -> None:
+        now = time.monotonic()
+        if now - self._last_input_warning > 5.0:
+            self._last_input_warning = now
+            log(f"Input warning: {exc}")
+
+    def on_control_message(self, raw: str) -> None:
+        try:
+            message = json.loads(raw)
+        except Exception:
+            return
+        if not isinstance(message, dict):
+            return
+
+        kind = message.get("t")
+        if kind == "p":
+            self.send_channel({"t": "p", "ts": message.get("ts")})
+            return
+
+        controller = self.input
+        if controller is None:
+            return
+
+        try:
+            if kind == "m":
+                controller.apply_mouse(message)
+            elif kind == "k":
+                vk = message.get("vk")
+                if isinstance(vk, (int, float)):
+                    controller.key(int(vk), message.get("k") == "kd")
+            elif kind == "release":
+                controller.release_all()
+            elif kind == "s":
+                track = self.video_track
+                fps = message.get("fps")
+                if track is not None and isinstance(fps, (int, float)):
+                    track.apply_fps(int(fps))
+                    log(f"Frame cap set to {track.fps} fps.")
+        except Exception as exc:
+            self._warn_input(exc)
+
+    # -- websocket loop -----------------------------------------------------
+
+    async def handle_message(self, raw: Any) -> None:
+        if isinstance(raw, bytes):
+            return
+        try:
+            message = json.loads(raw)
+        except Exception:
+            return
+        if not isinstance(message, dict):
+            return
+
+        kind = message.get("type")
+        if kind == "welcome":
+            servers = message.get("iceServers")
+            if isinstance(servers, list):
+                self.ice_servers = [s for s in servers if isinstance(s, dict)]
+        elif kind == "error":
+            if message.get("code") == "unauthorized":
+                raise AuthError(
+                    "The relay server did not accept the access key. Check --key or RELAY_ACCESS_KEY."
+                )
+        elif kind == "signal":
+            client_id = str(message.get("from") or "")
+            data = message.get("data")
+            if not client_id or not isinstance(data, dict):
+                return
+            signal_type = data.get("type")
+            if signal_type == "offer":
+                sdp = data.get("sdp")
+                if isinstance(sdp, str) and sdp:
+                    await self.handle_offer(client_id, sdp)
+            elif signal_type == "bye":
+                if client_id == self.active_client:
+                    await self.close_peer(notify=False, release_presence=True)
+
+    async def run(self) -> int:
+        log(f"Relay agent v{VERSION}")
+        log(f"Device   {self.name}")
+        system_line = (
+            f"System   {self.device['os']}  |  {self.device['cores']} cores  |  "
+            f"{self.device['memoryGb']} GB RAM"
+        )
+        log(system_line)
+        if self.device["gpu"]:
+            log(f"GPU      {self.device['gpu']}")
+        log(
+            f"Screen   {self.monitor['width']}x{self.monitor['height']} -> "
+            f"{self.stream_size[0]}x{self.stream_size[1]} @ {self.start_fps} fps"
+        )
+        log(f"Relay    {self.ws_url().split('?')[0]}")
+        log("Waiting for a browser to connect. Keep this window open. Press Ctrl+C to stop.")
+
+        backoff = 2.0
+        try:
+            while True:
+                try:
+                    async with ws_connect(
+                        self.ws_url(),
+                        max_size=4 * 1024 * 1024,
+                        ping_interval=20,
+                        ping_timeout=20,
+                        close_timeout=3,
+                    ) as ws:
+                        self.ws = ws
+                        backoff = 2.0
+                        self._failed_connects = 0
+                        await self.send_ws({"type": "register", "device": self.device})
+                        log(f"Connected to relay at {self.server_url}. PC is online.")
+                        async for raw in ws:
+                            await self.handle_message(raw)
+                except AuthError as exc:
+                    log(str(exc))
+                    return 2
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    code = getattr(getattr(exc, "rcvd", None), "code", None)
+                    if code == 4001:
+                        log(
+                            "The relay server did not accept the access key. "
+                            "Check --key or RELAY_ACCESS_KEY."
+                        )
+                        return 2
+                    self._failed_connects += 1
+                    if self._failed_connects == 1 or self._failed_connects % 5 == 0:
+                        log(
+                            f"Relay connection lost ({exc.__class__.__name__}). "
+                            f"Retrying in {backoff:.0f}s..."
+                        )
+                    await asyncio.sleep(backoff)
+                    backoff = min(backoff * 1.5, 12.0)
+                finally:
+                    self.ws = None
+                    await self.close_peer(notify=False, release_presence=False)
+        finally:
+            await self.close_peer(notify=False, release_presence=False)
+
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Relay host agent - stream this PC to your Relay website."
+    )
+    parser.add_argument(
+        "--server",
+        default=os.environ.get("RELAY_SERVER", "http://localhost:8787"),
+        help="Relay server URL (default: http://localhost:8787)",
+    )
+    parser.add_argument(
+        "--key",
+        default=os.environ.get("RELAY_ACCESS_KEY"),
+        help="Access key from the relay server (or set RELAY_ACCESS_KEY)",
+    )
+    parser.add_argument(
+        "--name",
+        default=os.environ.get("RELAY_DEVICE_NAME"),
+        help="Name shown in the website (default: this PC's hostname)",
+    )
+    parser.add_argument(
+        "--monitor",
+        type=int,
+        default=int(os.environ.get("RELAY_MONITOR", "1")),
+        help="Monitor number to share, 1 = primary (default: 1)",
+    )
+    parser.add_argument(
+        "--fps",
+        type=int,
+        default=int(os.environ.get("RELAY_FPS", "30")),
+        help="Starting frame rate, 5-60 (default: 30)",
+    )
+    parser.add_argument(
+        "--width",
+        type=int,
+        default=int(os.environ.get("RELAY_MAX_WIDTH", "1920")),
+        help="Maximum stream width, 0 = native (default: 1920)",
+    )
+    parser.add_argument(
+        "--height",
+        type=int,
+        default=int(os.environ.get("RELAY_MAX_HEIGHT", "1080")),
+        help="Maximum stream height, 0 = native (default: 1080)",
+    )
+    return parser.parse_args()
+
+
+def resolve_key(cli_key: Optional[str]) -> str:
+    key = (cli_key or "").strip()
+    if key:
+        return key
+    if sys.stdin.isatty():
+        try:
+            return getpass.getpass("Access key: ").strip()
+        except Exception:
+            try:
+                return input("Access key: ").strip()
+            except EOFError:
+                return ""
+    return ""
+
+
+def main() -> int:
+    enable_dpi_awareness()
+    args = parse_args()
+    key = resolve_key(args.key)
+    if not key:
+        print(
+            "No access key given. Pass --key, set RELAY_ACCESS_KEY, "
+            "or type the key when asked.",
+            file=sys.stderr,
+        )
+        return 2
+
+    try:
+        agent = RelayAgent(args, key, load_device_id())
+    except Exception as exc:
+        print(f"Could not start Relay agent: {exc}", file=sys.stderr)
+        return 1
+
+    try:
+        return asyncio.run(agent.run())
+    except KeyboardInterrupt:
+        print()
+        log("Stopped.")
+        return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
