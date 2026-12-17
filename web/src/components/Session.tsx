@@ -158,6 +158,11 @@ export function Session({
   const videoRef = useRef<HTMLVideoElement>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const dcRef = useRef<RTCDataChannel | null>(null);
+  const frameRef = useRef<HTMLImageElement>(null);
+  const transportRef = useRef<"direct" | "relay">("direct");
+  const frameSizeRef = useRef<{ width: number; height: number } | null>(null);
+  const relayFramesRef = useRef(0);
+  const relayFpsTimeRef = useRef(0);
 
   const [phase, setPhase] = useState<Phase>("starting");
   const phaseRef = useRef<Phase>("starting");
@@ -170,6 +175,11 @@ export function Session({
   const [controlOpen, setControlOpen] = useState(false);
   const [connState, setConnState] =
     useState<RTCPeerConnectionState>("new");
+  const [transport, setTransport] = useState<"direct" | "relay">("direct");
+  const [frameSize, setFrameSize] = useState<{
+    width: number;
+    height: number;
+  } | null>(null);
 
   const [fpsMode, setFpsMode] = useState(30);
   const fpsModeRef = useRef(30);
@@ -205,6 +215,11 @@ export function Session({
     setPhase(next);
   }, []);
 
+  const setTransportMode = useCallback((next: "direct" | "relay") => {
+    transportRef.current = next;
+    setTransport(next);
+  }, []);
+
   /* ---------------------------------------------------------------- */
   /*  Peer connection                                                  */
   /* ---------------------------------------------------------------- */
@@ -216,6 +231,9 @@ export function Session({
     let unsubscribe: (() => void) | null = null;
     let pingTimer = 0;
     let deadline = 0;
+    let fallbackStarted = false;
+    let fallbackTimer = 0;
+    let relayDeadline = 0;
 
     setVideoReady(false);
     setControlOpen(false);
@@ -224,6 +242,12 @@ export function Session({
     setFps(null);
     setResolution(null);
     updatePhase("starting");
+    setTransportMode("direct");
+    frameSizeRef.current = null;
+    setFrameSize(null);
+    relayFramesRef.current = 0;
+    relayFpsTimeRef.current = 0;
+    if (frameRef.current) frameRef.current.removeAttribute("src");
 
     pressedButtonsRef.current.clear();
     heldKeysRef.current.clear();
@@ -237,6 +261,8 @@ export function Session({
 
     const endWithError = (title: string, detail: string) => {
       if (disposed || phaseRef.current === "error") return;
+      window.clearTimeout(fallbackTimer);
+      window.clearTimeout(relayDeadline);
       updatePhase("error");
       setErrorTitle(title);
       setErrorDetail(detail);
@@ -265,6 +291,48 @@ export function Session({
 
     const connection = pc;
     pcRef.current = connection;
+
+    const startRelayFallback = () => {
+      if (disposed || fallbackStarted || phaseRef.current === "live") return;
+      fallbackStarted = true;
+      window.clearTimeout(deadline);
+      window.clearTimeout(fallbackTimer);
+      try {
+        dcRef.current?.close();
+      } catch {
+        // The channel was already closed.
+      }
+      connection.onconnectionstatechange = null;
+      connection.ontrack = null;
+      try {
+        connection.close();
+      } catch {
+        // The connection was already closed.
+      }
+      if (pcRef.current === connection) pcRef.current = null;
+      setVideoReady(false);
+      setControlOpen(false);
+      setFps(null);
+      setTransportMode("relay");
+      const sent = sendSignal(device.id, {
+        type: "stream",
+        fps: fpsModeRef.current,
+      });
+      if (!sent) {
+        endWithError(
+          "Relay is reconnecting",
+          "The relay server is not reachable right now. Wait a moment, then try again.",
+        );
+        return;
+      }
+      relayDeadline = window.setTimeout(() => {
+        if (disposed || phaseRef.current !== "starting") return;
+        endWithError(
+          "Connection lost",
+          "The link to your PC did not open. Make sure the PC is on and Relay is running, then try again.",
+        );
+      }, 15_000);
+    };
 
     // The browser only receives video. The host agent adds the matching
     // send-only track when it answers.
@@ -311,30 +379,55 @@ export function Session({
     connection.onconnectionstatechange = () => {
       if (disposed) return;
       setConnState(connection.connectionState);
-      if (
-        connection.connectionState === "failed" ||
-        connection.connectionState === "closed"
-      ) {
-        endWithError(
-          "Connection lost",
-          "The link to your PC closed. It may have gone to sleep, restarted, or another browser took over the session.",
-        );
+      if (connection.connectionState === "failed") {
+        startRelayFallback();
       }
     };
 
     unsubscribe = subscribe((from, data) => {
       if (disposed || from !== device.id) return;
       if (data.type === "answer" && typeof data.sdp === "string") {
+        if (fallbackStarted) return;
         void connection
           .setRemoteDescription({ type: "answer", sdp: data.sdp })
-          .catch((error: unknown) => {
-            endWithError(
-              "Could not connect",
-              error instanceof Error
-                ? error.message
-                : "The browser rejected the answer from your PC.",
-            );
+          .catch(() => {
+            startRelayFallback();
           });
+      } else if (data.type === "frame" && typeof data.image === "string") {
+        window.clearTimeout(relayDeadline);
+        if (transportRef.current !== "relay") setTransportMode("relay");
+        const width = typeof data.width === "number" ? data.width : 0;
+        const height = typeof data.height === "number" ? data.height : 0;
+        if (
+          width > 0 &&
+          height > 0 &&
+          (!frameSizeRef.current ||
+            frameSizeRef.current.width !== width ||
+            frameSizeRef.current.height !== height)
+        ) {
+          frameSizeRef.current = { width, height };
+          setFrameSize({ width, height });
+        }
+        const image = frameRef.current;
+        if (image) image.src = `data:image/jpeg;base64,${data.image}`;
+        const now = performance.now();
+        relayFramesRef.current += 1;
+        if (relayFpsTimeRef.current === 0) {
+          relayFpsTimeRef.current = now;
+        } else if (now - relayFpsTimeRef.current >= 1000) {
+          setFps(
+            Math.round(
+              (relayFramesRef.current * 1000) / (now - relayFpsTimeRef.current),
+            ),
+          );
+          relayFramesRef.current = 0;
+          relayFpsTimeRef.current = now;
+        }
+        if (phaseRef.current === "starting") updatePhase("live");
+        sendSignal(device.id, { type: "ack" });
+      } else if (data.type === "pong" && typeof data.ts === "number") {
+        lastPongRef.current = performance.now();
+        setPing(Math.max(1, Math.round(performance.now() - data.ts)));
       } else if (data.type === "bye") {
         endWithError(
           "Session ended",
@@ -346,6 +439,15 @@ export function Session({
     });
 
     pingTimer = window.setInterval(() => {
+      if (transportRef.current === "relay") {
+        if (phaseRef.current !== "error") {
+          sendSignal(device.id, { type: "ping", ts: performance.now() });
+        }
+        if (lastPongRef.current > 0 && performance.now() - lastPongRef.current > 4500) {
+          setPing(null);
+        }
+        return;
+      }
       if (!dc || dc.readyState !== "open") return;
       try {
         dc.send(JSON.stringify({ t: "p", ts: performance.now() }));
@@ -357,14 +459,11 @@ export function Session({
       }
     }, 1000);
 
-    deadline = window.setTimeout(() => {
-      if (phaseRef.current === "starting") {
-        endWithError(
-          "No answer from your PC",
-          "The connection did not finish in time. Make sure the host agent is still running, then try again.",
-        );
+    fallbackTimer = window.setTimeout(() => {
+      if (phaseRef.current === "starting" && !fallbackStarted) {
+        startRelayFallback();
       }
-    }, 25_000);
+    }, 8000);
 
     void (async () => {
       try {
@@ -373,7 +472,7 @@ export function Session({
         await connection.setLocalDescription(offer);
         if (disposed) return;
         await waitForIceGathering(connection, 3000);
-        if (disposed) return;
+        if (disposed || fallbackStarted) return;
         const sdp = connection.localDescription?.sdp;
         if (!sdp) throw new Error("The browser did not create a local session.");
         const sent = sendSignal(device.id, { type: "offer", sdp });
@@ -395,6 +494,8 @@ export function Session({
       disposed = true;
       window.clearInterval(pingTimer);
       window.clearTimeout(deadline);
+      window.clearTimeout(fallbackTimer);
+      window.clearTimeout(relayDeadline);
       if (moveRafRef.current !== null) {
         cancelAnimationFrame(moveRafRef.current);
         moveRafRef.current = null;
@@ -442,7 +543,7 @@ export function Session({
         document.exitPointerLock();
       }
     };
-  }, [attempt, device.id, sendSignal, subscribe, updatePhase]);
+  }, [attempt, device.id, sendSignal, setTransportMode, subscribe, updatePhase]);
 
   // The stream counts as live only when video frames arrive and the input
   // channel is open.
@@ -462,7 +563,7 @@ export function Session({
   // Measure the real frame rate arriving from the host. Chromium and Firefox
   // expose the decoded frame count, which also works while the tab is hidden.
   useEffect(() => {
-    if (phase !== "live") return;
+    if (phase !== "live" || transport !== "direct") return;
     const video = videoRef.current;
     if (!video) return;
 
@@ -518,7 +619,7 @@ export function Session({
       window.clearInterval(timer);
       if (supportsFrameCallback) video.cancelVideoFrameCallback(rvfcHandle);
     };
-  }, [phase]);
+  }, [phase, transport]);
 
   /* ---------------------------------------------------------------- */
   /*  Fullscreen                                                       */
@@ -551,18 +652,25 @@ export function Session({
   /*  Input                                                            */
   /* ---------------------------------------------------------------- */
 
-  const sendControl = useCallback((payload: Record<string, unknown>) => {
-    const channel = dcRef.current;
-    if (!channel || channel.readyState !== "open") return;
-    const isMouseMove =
-      payload.t === "m" && (payload.k === "mm" || payload.k === "mr");
-    if (isMouseMove && channel.bufferedAmount > 64 * 1024) return;
-    try {
-      channel.send(JSON.stringify(payload));
-    } catch {
-      // The channel closed mid-event.
-    }
-  }, []);
+  const sendControl = useCallback(
+    (payload: Record<string, unknown>) => {
+      if (transportRef.current === "relay") {
+        sendSignal(device.id, { type: "control", ...payload });
+        return;
+      }
+      const channel = dcRef.current;
+      if (!channel || channel.readyState !== "open") return;
+      const isMouseMove =
+        payload.t === "m" && (payload.k === "mm" || payload.k === "mr");
+      if (isMouseMove && channel.bufferedAmount > 64 * 1024) return;
+      try {
+        channel.send(JSON.stringify(payload));
+      } catch {
+        // The channel closed mid-event.
+      }
+    },
+    [device.id, sendSignal],
+  );
 
   const releaseAllControls = useCallback(() => {
     pressedButtonsRef.current.clear();
@@ -670,8 +778,10 @@ export function Session({
     const stage = stageRef.current;
     if (!stage) return null;
     const rect = stage.getBoundingClientRect();
-    const videoWidth = videoRef.current?.videoWidth || 16;
-    const videoHeight = videoRef.current?.videoHeight || 9;
+    const relaySize =
+      transportRef.current === "relay" ? frameSizeRef.current : null;
+    const videoWidth = relaySize?.width || videoRef.current?.videoWidth || 16;
+    const videoHeight = relaySize?.height || videoRef.current?.videoHeight || 9;
     const scale = Math.min(rect.width / videoWidth, rect.height / videoHeight);
     const width = videoWidth * scale;
     const height = videoHeight * scale;
@@ -777,7 +887,10 @@ export function Session({
     if (value === fpsModeRef.current) return;
     fpsModeRef.current = value;
     setFpsMode(value);
-    sendControl({ t: "s", fps: value });
+    sendControl({
+      t: "s",
+      fps: transportRef.current === "relay" ? Math.min(value, 15) : value,
+    });
   };
 
   const changeMouseMode = (mode: MouseMode) => {
@@ -792,10 +905,11 @@ export function Session({
 
   const retry = () => setAttempt((value) => value + 1);
 
-  const displayResolution = resolution ?? {
-    width: device.stream.width,
-    height: device.stream.height,
-  };
+  const displayResolution = resolution ??
+    frameSize ?? {
+      width: device.stream.width,
+      height: device.stream.height,
+    };
 
   let cursor: string = "default";
   if (phase === "live") {
@@ -817,7 +931,7 @@ export function Session({
       >
         <video
           ref={videoRef}
-          className={`session__video${phase === "live" ? " is-live" : ""}`}
+          className={`session__video${phase === "live" && transport === "direct" ? " is-live" : ""}`}
           autoPlay
           playsInline
           muted
@@ -834,6 +948,12 @@ export function Session({
               });
             }
           }}
+        />
+        <img
+          ref={frameRef}
+          className={`session__video session__frame${phase === "live" && transport === "relay" ? " is-live" : ""}`}
+          alt=""
+          draggable={false}
         />
       </div>
 
@@ -956,9 +1076,11 @@ export function Session({
           <p className="overlay__detail">
             {relayStatus !== "connected"
               ? "Waiting for the relay server to come back."
-              : connState === "connecting"
-                ? "Your PC answered. Finishing the encrypted handshake."
-                : "Asking your PC for a live view. This can take a few seconds."}
+              : transport === "relay"
+                ? "Opening the relay stream through the server."
+                : connState === "connecting"
+                  ? "Your PC answered. Finishing the encrypted handshake."
+                  : "Asking your PC for a live view. This can take a few seconds."}
           </p>
         </div>
       ) : null}
