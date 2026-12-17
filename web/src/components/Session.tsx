@@ -793,7 +793,7 @@ export function Session({
     };
   }, []);
 
-  // Touch: drag to move the cursor, tap to click, two fingers to scroll or right-click.
+  // Touch: drag moves the cursor, tap left-clicks, hold right-clicks, two fingers scroll.
   useEffect(() => {
     const stage = stageRef.current;
     if (!stage) return;
@@ -811,13 +811,17 @@ export function Session({
     let twoFingerMoved = false;
     let twoStartX = 0;
     let twoStartY = 0;
+    let lastX = 0;
+    let lastY = 0;
+    let longPressTimer = 0;
+    let longPressFired = false;
 
     const toPoint = (clientX: number, clientY: number) => {
       const area = getVideoArea();
       if (!area || area.width <= 0 || area.height <= 0) return null;
-      const nx = (clientX - area.left) / area.width;
-      const ny = (clientY - area.top) / area.height;
-      if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return null;
+      const clamp = (value: number) => Math.max(0, Math.min(1, value));
+      const nx = clamp((clientX - area.left) / area.width);
+      const ny = clamp((clientY - area.top) / area.height);
       return { x: Number(nx.toFixed(4)), y: Number(ny.toFixed(4)) };
     };
 
@@ -827,6 +831,23 @@ export function Session({
         cancelAnimationFrame(moveRafRef.current);
         moveRafRef.current = null;
       }
+    };
+
+    const clearLongPress = () => {
+      if (longPressTimer) {
+        window.clearTimeout(longPressTimer);
+        longPressTimer = 0;
+      }
+    };
+
+    const fireRightClick = (clientX: number, clientY: number) => {
+      const point = toPoint(clientX, clientY);
+      if (!point) return false;
+      clearPendingMove();
+      sendControl({ t: "m", k: "md", b: 2, x: point.x, y: point.y });
+      sendControl({ t: "m", k: "mu", b: 2 });
+      if (typeof navigator.vibrate === "function") navigator.vibrate(15);
+      return true;
     };
 
     const moveTo = (clientX: number, clientY: number) => {
@@ -856,14 +877,27 @@ export function Session({
       if (touches.length === 1) {
         const touch = touches[0];
         active = true;
+        longPressFired = false;
         twoFingerStart = 0;
         startX = touch.clientX;
         startY = touch.clientY;
+        lastX = touch.clientX;
+        lastY = touch.clientY;
         startTime = performance.now();
         moved = false;
         moveTo(touch.clientX, touch.clientY);
+        clearLongPress();
+        longPressTimer = window.setTimeout(() => {
+          longPressTimer = 0;
+          if (!active || moved) return;
+          if (fireRightClick(lastX, lastY)) {
+            longPressFired = true;
+            active = false;
+          }
+        }, 500);
       } else if (touches.length === 2) {
         active = false;
+        clearLongPress();
         twoFingerStart = performance.now();
         twoFingerMoved = false;
         scrollX = 0;
@@ -882,8 +916,13 @@ export function Session({
       const touches = event.touches;
       if (touches.length === 1 && active) {
         const touch = touches[0];
+        lastX = touch.clientX;
+        lastY = touch.clientY;
         if (Math.hypot(touch.clientX - startX, touch.clientY - startY) > 10) {
-          moved = true;
+          if (!moved) {
+            moved = true;
+            clearLongPress();
+          }
         }
         moveTo(touch.clientX, touch.clientY);
       } else if (touches.length >= 2) {
@@ -917,12 +956,13 @@ export function Session({
       if (phaseRef.current !== "live") return;
       event.preventDefault();
       const remaining = event.touches.length;
+      clearLongPress();
       if (remaining === 0) {
         if (active) {
           active = false;
           const duration = performance.now() - startTime;
           const changed = event.changedTouches[0];
-          if (!moved && duration < 450 && changed) {
+          if (!moved && !longPressFired && duration < 450 && changed) {
             const point = toPoint(changed.clientX, changed.clientY);
             if (point) {
               clearPendingMove();
@@ -934,12 +974,7 @@ export function Session({
           const duration = performance.now() - twoFingerStart;
           twoFingerStart = 0;
           if (!twoFingerMoved && duration < 400) {
-            const point = toPoint(prevX, prevY);
-            if (point) {
-              clearPendingMove();
-              sendControl({ t: "m", k: "md", b: 2, x: point.x, y: point.y });
-              sendControl({ t: "m", k: "mu", b: 2 });
-            }
+            fireRightClick(prevX, prevY);
           }
         }
       } else if (remaining === 1) {
@@ -951,6 +986,8 @@ export function Session({
     const onTouchCancel = () => {
       active = false;
       twoFingerStart = 0;
+      longPressFired = false;
+      clearLongPress();
       clearPendingMove();
     };
 
@@ -959,6 +996,7 @@ export function Session({
     stage.addEventListener("touchend", onTouchEnd, { passive: false });
     stage.addEventListener("touchcancel", onTouchCancel, { passive: false });
     return () => {
+      clearLongPress();
       stage.removeEventListener("touchstart", onTouchStart);
       stage.removeEventListener("touchmove", onTouchMove);
       stage.removeEventListener("touchend", onTouchEnd);
@@ -1271,7 +1309,7 @@ export function Session({
           {typeof window !== "undefined" &&
           typeof window.matchMedia === "function" &&
           window.matchMedia("(pointer: coarse)").matches
-            ? "Drag to move the cursor. Tap to click. Use two fingers to scroll."
+            ? "Drag to move the cursor. Tap to click. Hold for right-click. Two fingers scroll."
             : "Click the screen to send mouse and keyboard input"}
         </div>
       ) : null}
