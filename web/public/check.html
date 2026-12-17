@@ -9,72 +9,89 @@
       body { margin: 0; padding: 20px; background: #0b0d10; color: #e8edf2; }
       main { max-width: 760px; margin: 0 auto; }
       h1 { font-size: 22px; margin: 0 0 8px; }
-      p { color: #a9b4bf; line-height: 1.45; margin: 0 0 16px; }
-      button { background: #3b82f6; color: white; border: 0; border-radius: 8px; padding: 10px 14px; font-size: 15px; font-weight: 600; cursor: pointer; }
+      p { color: #a9b4bf; line-height: 1.45; margin: 0 0 14px; }
+      button, a.btn { display: inline-block; background: #3b82f6; color: white; border: 0; border-radius: 8px; padding: 10px 14px; font-size: 15px; font-weight: 600; cursor: pointer; text-decoration: none; }
       button:disabled { opacity: 0.6; cursor: default; }
-      #summary { width: 100%; min-height: 92px; margin-top: 14px; box-sizing: border-box; background: #11161c; color: #dbe4ec; border: 1px solid #26303a; border-radius: 8px; padding: 10px; font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
+      #summary { width: 100%; min-height: 110px; margin-top: 14px; box-sizing: border-box; background: #11161c; color: #dbe4ec; border: 1px solid #26303a; border-radius: 8px; padding: 10px; font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
       .row { display: flex; justify-content: space-between; gap: 16px; padding: 9px 0; border-bottom: 1px solid #1c242c; font-size: 14px; }
       .host { overflow-wrap: anywhere; color: #c8d3dd; }
       .ok { color: #4ade80; font-weight: 700; white-space: nowrap; }
       .bad { color: #f87171; font-weight: 700; white-space: nowrap; }
       .pending { color: #94a3b8; white-space: nowrap; }
+      .links { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
     </style>
   </head>
   <body>
     <main>
       <h1>Relay host check</h1>
-      <p>This page tests which web addresses this Chromebook can open. Wait for every test to finish, then copy the results and send them back.</p>
-      <button id="run" type="button">Run test again</button>
+      <p>This test loads a known file or health reply from each service. A school block page cannot fake these results. Wait for all tests to finish, then copy the results and send them back.</p>
+      <div class="links">
+        <button id="run" type="button">Run test again</button>
+        <a class="btn" href="https://relay-rhino428.onrender.com/api/health" target="_blank" rel="noreferrer">Open Render app link</a>
+      </div>
       <div id="rows"></div>
       <textarea id="summary" readonly aria-label="Test results"></textarea>
     </main>
     <script>
       const targets = [
-        ["Baseline example.com", "https://example.com/"],
-        ["GitHub Pages (this site)", "https://rhino428.github.io/relay/"],
-        ["Render site", "https://render.com/"],
-        ["Render dashboard", "https://dashboard.render.com/"],
-        ["Render app host", "https://relay-rhino428.onrender.com/api/health"],
-        ["Vercel", "https://vercel.com/"],
-        ["Vercel app host", "https://relay-rhino428.vercel.app/"],
-        ["Netlify", "https://www.netlify.com/"],
-        ["Netlify app host", "https://relay-rhino428.netlify.app/"],
-        ["Cloudflare dashboard", "https://dash.cloudflare.com/"],
-        ["Cloudflare Pages host", "https://relay-rhino428.pages.dev/"],
-        ["Cloudflare Workers host", "https://relay-rhino428.workers.dev/"],
-        ["Deno", "https://deno.com/"],
-        ["Deno Deploy host", "https://relay-rhino428.deno.dev/"],
-        ["Railway", "https://railway.com/"],
-        ["Railway app host", "https://relay-rhino428.up.railway.app/"],
-        ["Fly.io", "https://fly.io/"],
-        ["Koyeb", "https://www.koyeb.com/"],
-        ["Heroku", "https://www.heroku.com/"],
-        ["GitHub Codespaces", "https://codespaces.new/"],
-        ["GitHub Codespace host", "https://relay-rhino428.app.github.dev/"],
-        ["ntfy.sh", "https://ntfy.sh/"],
-        ["EMQX MQTT broker", "https://broker.emqx.io/"],
-        ["freebuff.site (known blocked)", "https://relay-signal-6g33wd.freebuff.site/"],
-        ["trycloudflare.com", "https://boots-guests-milton-graduated.trycloudflare.com/api/health"],
-        ["serveo.net", "https://serveo.net/"],
-        ["localhost.run", "https://localhost.run/"],
-        ["loca.lt", "https://loca.lt/"],
+        { name: "GitHub Pages image", url: "https://rhino428.github.io/relay/icons/icon-192.png", mode: "image" },
+        { name: "Google image", url: "https://www.google.com/favicon.ico", mode: "image" },
+        { name: "Render image", url: "https://render.com/icon.svg", mode: "image" },
+        { name: "Vercel image", url: "https://vercel.com/favicon.ico", mode: "image" },
+        { name: "Netlify image", url: "https://www.netlify.com/favicon.ico", mode: "image" },
+        { name: "Deno image", url: "https://deno.com/favicon.ico", mode: "image" },
+        { name: "Railway image", url: "https://railway.com/favicon.ico", mode: "image" },
+        { name: "Fly.io image", url: "https://fly.io/favicon.ico", mode: "image" },
+        { name: "Heroku image", url: "https://www.heroku.com/favicon.ico", mode: "image" },
+        { name: "GitHub image", url: "https://github.com/favicon.ico", mode: "image" },
+        { name: "ntfy health (CORS)", url: "https://ntfy.sh/v1/health", mode: "cors" },
+        { name: "ntfy WebSocket", url: "wss://ntfy.sh/relay-host-check/ws", mode: "ws" },
+        { name: "EMQX MQTT WebSocket", url: "wss://broker.emqx.io:8084/mqtt", mode: "ws", protocols: ["mqtt"] },
+        { name: "HiveMQ MQTT WebSocket", url: "wss://broker.hivemq.com:8884/mqtt", mode: "ws", protocols: ["mqtt"] },
+        { name: "trycloudflare (CORS)", url: "https://boots-guests-milton-graduated.trycloudflare.com/api/health", mode: "cors" },
       ];
       const rows = document.getElementById("rows");
       const summary = document.getElementById("summary");
       const runButton = document.getElementById("run");
-      async function probe(url) {
+      function probeImage(url) {
+        return new Promise((resolve) => {
+          const img = new Image();
+          const timer = setTimeout(() => { img.onload = img.onerror = null; resolve(false); }, 6000);
+          img.onload = () => { clearTimeout(timer); resolve(true); };
+          img.onerror = () => { clearTimeout(timer); resolve(false); };
+          img.src = url;
+        });
+      }
+      async function probeCors(url) {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 6000);
         try {
-          await fetch(url, { mode: "no-cors", cache: "no-store", redirect: "follow", signal: controller.signal });
-          return true;
+          const response = await fetch(url, { mode: "cors", cache: "no-store", signal: controller.signal });
+          return response.ok;
         } catch { return false; } finally { clearTimeout(timer); }
+      }
+      function probeWs(url, protocols) {
+        return new Promise((resolve) => {
+          let done = false;
+          let ws;
+          const timer = setTimeout(() => finish(false), 6000);
+          const finish = (ok) => { if (done) return; done = true; clearTimeout(timer); try { ws.close(); } catch {} resolve(ok); };
+          try { ws = protocols ? new WebSocket(url, protocols) : new WebSocket(url); } catch { resolve(false); return; }
+          ws.onopen = () => finish(true);
+          ws.onerror = () => finish(false);
+          ws.onclose = () => finish(false);
+        });
+      }
+      async function probe(target) {
+        if (target.mode === "image") return probeImage(target.url);
+        if (target.mode === "cors") return probeCors(target.url);
+        return probeWs(target.url, target.protocols);
       }
       async function run() {
         runButton.disabled = true;
         rows.innerHTML = "";
         summary.value = "Testing...";
-        const results = targets.map(([name, url]) => ({ name, url, state: "pending" }));
+        const results = targets.map((target) => ({ ...target, state: "pending" }));
         const elements = results.map((item) => {
           const row = document.createElement("div");
           row.className = "row";
@@ -89,7 +106,7 @@
           return right;
         });
         await Promise.all(results.map(async (item, index) => {
-          const ok = await probe(item.url);
+          const ok = await probe(item);
           item.state = ok ? "allowed" : "blocked";
           elements[index].className = ok ? "ok" : "bad";
           elements[index].textContent = ok ? "ALLOWED" : "BLOCKED";
