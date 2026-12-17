@@ -37,6 +37,7 @@ const DEFAULT_ICE_SERVERS: IceServer[] = [
 ];
 
 const FPS_OPTIONS = [60, 30, 20] as const;
+const TOUCH_BUILD = "touch-7";
 
 const SPECIAL_VK: Record<string, number> = {
   Backspace: 8,
@@ -557,7 +558,7 @@ export function Session({
   useEffect(() => {
     if (phase !== "live") return;
     setShowHint(true);
-    const timer = window.setTimeout(() => setShowHint(false), 10000);
+    const timer = window.setTimeout(() => setShowHint(false), 15000);
     return () => window.clearTimeout(timer);
   }, [phase]);
 
@@ -806,6 +807,17 @@ export function Session({
     };
   }, []);
 
+  // Report which build is running and how the device sees touch input.
+  useEffect(() => {
+    if (phase !== "live") return;
+    const coarse = window.matchMedia("(pointer: coarse)").matches;
+    const standalone = window.matchMedia("(display-mode: standalone)").matches;
+    sendControl({
+      t: "diag",
+      v: `live:${TOUCH_BUILD}:${transportRef.current}:coarse=${coarse}:standalone=${standalone}`,
+    });
+  }, [phase, sendControl]);
+
   // Touch: drag moves the cursor, tap left-clicks, hold right-clicks, two fingers scroll.
   useEffect(() => {
     const stage = stageRef.current;
@@ -828,6 +840,10 @@ export function Session({
     let lastY = 0;
     let longPressTimer = 0;
     let longPressFired = false;
+    const seen = { pointer: false, start: false, move: false, end: false, cancel: false };
+    const diag = (value: string) => sendControl({ t: "diag", v: value });
+    const inStage = (target: EventTarget | null) =>
+      target instanceof Node && stage.contains(target);
 
     const toPoint = (clientX: number, clientY: number) => {
       const area = getVideoArea();
@@ -915,13 +931,27 @@ export function Session({
     // Secondary defense for iOS: stop the browser from claiming touch gestures.
     const onPointerDown = (event: PointerEvent) => {
       if (phaseRef.current !== "live" || event.pointerType === "mouse") return;
+      if (!inStage(event.target)) return;
+      if (!seen.pointer) {
+        seen.pointer = true;
+        diag(`pointerdown:${event.pointerType}:${Math.round(event.clientX)},${Math.round(event.clientY)}`);
+      }
       if (event.cancelable) event.preventDefault();
     };
 
     const onTouchStart = (event: TouchEvent) => {
-      if (phaseRef.current !== "live") return;
+      if (phaseRef.current !== "live" || !inStage(event.target)) return;
       event.preventDefault();
       const touches = event.touches;
+      if (!seen.start) {
+        seen.start = true;
+        const first = touches[0];
+        diag(
+          first
+            ? `touchstart:${touches.length}:${Math.round(first.clientX)},${Math.round(first.clientY)}`
+            : `touchstart:${touches.length}`,
+        );
+      }
       if (touches.length === 1) {
         const touch = touches[0];
         active = true;
@@ -951,8 +981,12 @@ export function Session({
     };
 
     const onTouchMove = (event: TouchEvent) => {
-      if (phaseRef.current !== "live") return;
+      if (phaseRef.current !== "live" || !inStage(event.target)) return;
       event.preventDefault();
+      if (!seen.move) {
+        seen.move = true;
+        diag("touchmove");
+      }
       const touches = event.touches;
       if (touches.length === 1 && active) {
         const touch = touches[0];
@@ -979,8 +1013,12 @@ export function Session({
     };
 
     const onTouchEnd = (event: TouchEvent) => {
-      if (phaseRef.current !== "live") return;
+      if (phaseRef.current !== "live" || !inStage(event.target)) return;
       if (event.cancelable) event.preventDefault();
+      if (!seen.end) {
+        seen.end = true;
+        diag("touchend");
+      }
       const remaining = event.touches.length;
       clearLongPress();
       if (remaining === 0) {
@@ -1013,7 +1051,12 @@ export function Session({
       }
     };
 
-    const onTouchCancel = () => {
+    const onTouchCancel = (event: TouchEvent) => {
+      if (!inStage(event.target)) return;
+      if (!seen.cancel) {
+        seen.cancel = true;
+        diag("touchcancel");
+      }
       active = false;
       twoFingerStart = 0;
       longPressFired = false;
@@ -1022,18 +1065,18 @@ export function Session({
       lastTouchRef.current = performance.now();
     };
 
-    stage.addEventListener("pointerdown", onPointerDown, { passive: false });
-    stage.addEventListener("touchstart", onTouchStart, { passive: false });
-    stage.addEventListener("touchmove", onTouchMove, { passive: false });
-    stage.addEventListener("touchend", onTouchEnd, { passive: false });
-    stage.addEventListener("touchcancel", onTouchCancel, { passive: false });
+    window.addEventListener("pointerdown", onPointerDown, { passive: false, capture: true });
+    window.addEventListener("touchstart", onTouchStart, { passive: false, capture: true });
+    window.addEventListener("touchmove", onTouchMove, { passive: false, capture: true });
+    window.addEventListener("touchend", onTouchEnd, { passive: false, capture: true });
+    window.addEventListener("touchcancel", onTouchCancel, { passive: false, capture: true });
     return () => {
       clearLongPress();
-      stage.removeEventListener("pointerdown", onPointerDown);
-      stage.removeEventListener("touchstart", onTouchStart);
-      stage.removeEventListener("touchmove", onTouchMove);
-      stage.removeEventListener("touchend", onTouchEnd);
-      stage.removeEventListener("touchcancel", onTouchCancel);
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("touchstart", onTouchStart, true);
+      window.removeEventListener("touchmove", onTouchMove, true);
+      window.removeEventListener("touchend", onTouchEnd, true);
+      window.removeEventListener("touchcancel", onTouchCancel, true);
     };
   }, [getVideoArea, sendControl]);
 
@@ -1345,7 +1388,7 @@ export function Session({
           {typeof window !== "undefined" &&
           typeof window.matchMedia === "function" &&
           window.matchMedia("(pointer: coarse)").matches
-            ? "Touch ready: drag moves, tap clicks, hold right-clicks."
+            ? `Touch ${TOUCH_BUILD}: drag moves, tap clicks, hold right-clicks.`
             : "Click the screen to send mouse and keyboard input"}
         </div>
       ) : null}
