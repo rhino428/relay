@@ -126,12 +126,35 @@ export function useRelaySocket(key: string | null) {
         if (envelope.k === "register") {
           const data = envelope.data;
           if (!data || typeof data !== "object") return;
-          const record = data as { device?: unknown; busy?: unknown };
+          const record = data as {
+            device?: unknown;
+            busy?: unknown;
+            iceServers?: unknown;
+          };
           const rawDevice = record.device;
           if (!rawDevice || typeof rawDevice !== "object") return;
           const candidate = rawDevice as Partial<Device>;
           if (typeof candidate.id !== "string" || typeof candidate.name !== "string") {
             return;
+          }
+          if (Array.isArray(record.iceServers)) {
+            const received = record.iceServers.filter((server): server is IceServer => {
+              if (!server || typeof server !== "object") return false;
+              const urls = (server as { urls?: unknown }).urls;
+              return (
+                (typeof urls === "string" && urls.length > 0) ||
+                (Array.isArray(urls) &&
+                  urls.length > 0 &&
+                  urls.every((url) => typeof url === "string"))
+              );
+            });
+            if (received.length > 0) {
+              setIceServers((current) =>
+                JSON.stringify(current) === JSON.stringify(received)
+                  ? current
+                  : received,
+              );
+            }
           }
           const next = {
             ...(candidate as Device),

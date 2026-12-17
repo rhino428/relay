@@ -966,11 +966,22 @@ class RelayAgent:
         }
 
         self.ws: Any = None
-        self.ice_servers: list[dict[str, Any]] = (
-            [{"urls": ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"]}]
-            if self.ntfy_mode
-            else []
-        )
+        self.ice_servers: list[dict[str, Any]] = []
+        if self.ntfy_mode:
+            self.ice_servers = [{"urls": ["stun:stun.l.google.com:19302"]}]
+            turn_urls = [
+                value.strip()
+                for value in (os.environ.get("RELAY_TURN_URL") or "").split(",")
+                if value.strip()
+            ]
+            if turn_urls:
+                self.ice_servers.append(
+                    {
+                        "urls": turn_urls,
+                        "username": os.environ.get("RELAY_TURN_USERNAME", ""),
+                        "credential": os.environ.get("RELAY_TURN_CREDENTIAL", ""),
+                    }
+                )
         self.pc: Optional[RTCPeerConnection] = None
         self.channel: Any = None
         self.video_track: Optional[ScreenTrack] = None
@@ -1042,6 +1053,7 @@ class RelayAgent:
                             if kind == "presence"
                             else bool(self._busy)
                         ),
+                        "iceServers": self.ice_servers,
                     },
                 }
             if envelope is None:
