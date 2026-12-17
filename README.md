@@ -1,2 +1,257 @@
-# relay
-Relay - private remote desktop over WebRTC. Browser control room, relay server, and Windows host agent.
+# Relay
+
+Relay turns a browser into a private window into your home PC. It streams the
+screen with WebRTC and sends mouse, keyboard and scroll input back to the
+computer. It is a small, self-hosted remote desktop with a cloud-gaming style
+"Game" mouse mode.
+
+```
+ Browser (React)  <---- WebRTC video + encrypted input channel ---->  Host agent (Python)
+        \                                                                    /
+         \---- signaling (WebSocket) ---->  Relay server (Bun)  <----------/
+```
+
+- Video and input travel directly between your browser and your PC when the
+  network allows it. The relay server introduces the two sides.
+- If a direct link is not possible (strict NAT or firewall), add a TURN server
+  with the environment variables below. Media stays encrypted; TURN only
+  forwards the packets.
+- The relay server never sees your screen or input.
+
+## What is included
+
+| Part | Path | Role |
+| --- | --- | --- |
+| Website | `web/` | Access screen, control room, live session view and input handling |
+| Relay server | `server/index.ts` | Access-key check, device presence, WebRTC signaling, static file serving |
+| Host agent | `agent/agent.py` | Screen capture, VP8 streaming, mouse and keyboard injection |
+| Dev runner | `scripts/dev.ts` | Starts the relay and the Vite dev server together |
+
+## Quick start
+
+Requirements:
+
+- [Bun](https://bun.sh) 1.2 or newer for the website and relay server.
+- Python 3.10 or newer on the PC you want to control.
+- A modern browser with WebRTC (Chrome, Edge, Firefox or Safari).
+
+### 1. Start the website and relay
+
+```bash
+bun install
+bun run dev
+```
+
+Open the printed address (normally `http://localhost:5173`). Enter the access
+key from your `.env` file, or the temporary key printed in the relay terminal
+when `RELAY_ACCESS_KEY` is not set.
+
+Use a long access key before you let anyone else reach the site. `.env` is not
+committed to git.
+
+For a production-style run from one port:
+
+```bash
+bun run build
+bun run start
+# open http://localhost:8787
+```
+
+### Put the site on GitHub Pages
+
+GitHub Pages hosts only static files. It cannot run the relay server. The
+website on Pages must connect to a relay that is reachable from the internet
+over HTTPS/WSS.
+
+1. Start the relay on a computer that stays on:
+
+   ```bash
+   bun run dev
+   ```
+
+2. Give the relay a public HTTPS address. A free Cloudflare Quick Tunnel works
+   for a test (its address changes each time it starts):
+
+   ```bash
+   cloudflared tunnel --url http://127.0.0.1:8787
+   ```
+
+   Copy the `https://....trycloudflare.com` address from the output.
+
+3. Put that address in `.github/workflows/pages.yml` as `VITE_RELAY_URL` and
+   push to `main`. In GitHub, open **Settings → Pages** and set **Source** to
+   **GitHub Actions** if it is not set yet.
+
+4. Open `https://<your-github-name>.github.io/relay/`. Start the host agent with
+   `python agent.py --server https://<your-tunnel-address>` and enter the same
+   access key as the relay.
+
+For a stable address that does not change, use a named Cloudflare Tunnel, a
+small VPS, or a hosting service such as Render.
+
+### 2. Start the host agent on your PC
+
+```bash
+cd agent
+python -m venv .venv
+# Windows:
+.venv\Scripts\activate
+# macOS / Linux:
+# source .venv/bin/activate
+
+pip install -r requirements.txt
+python agent.py --server http://localhost:8787
+```
+
+The agent asks for the access key. After it connects, refresh or return to the
+website. Your PC appears in the control room.
+
+If the relay runs on another machine, pass its address instead:
+
+```bash
+python agent.py --server https://relay.example.com
+```
+
+### 3. Connect
+
+Press **Connect** on your PC's card. The session view opens when the video and
+input channel are ready.
+
+- **Desktop mode** — the pointer moves to where you point, with clicks, right
+  clicks, dragging and scrolling.
+- **Game mode** — click the screen to lock the pointer. Mouse movement is sent
+  as relative motion, which suits first-person games. Press `Esc` to release
+  the pointer.
+- **FPS** — cap the stream at 60, 30 or 20 frames per second.
+- **Fullscreen** — fill the screen. The toolbar stays available.
+- **Leave** — closes the session and releases every held key and button.
+
+Only one browser can control a PC at a time. A second browser can press
+**Take over**; the first session closes.
+
+## Host agent options
+
+```text
+python agent.py --help
+
+--server URL     Relay address. Default: http://localhost:8787
+--key KEY        Access key. Default: RELAY_ACCESS_KEY, otherwise asks.
+--name NAME      Name shown on the website. Default: hostname.
+--monitor N      Monitor to share, 1 = primary. Default: 1.
+--fps N          Starting frame rate, 5-60. Default: 30.
+--width N        Maximum stream width, 0 = native. Default: 1920.
+--height N       Maximum stream height, 0 = native. Default: 1080.
+```
+
+Environment variables: `RELAY_SERVER`, `RELAY_ACCESS_KEY`, `RELAY_DEVICE_NAME`,
+`RELAY_MONITOR`, `RELAY_FPS`, `RELAY_MAX_WIDTH`, `RELAY_MAX_HEIGHT`.
+
+The agent saves its device ID in `~/.relay/device_id` so your PC keeps the same
+identity between runs.
+
+## Server settings
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `RELAY_ACCESS_KEY` | generated on start | Key for the website and host agent |
+| `RELAY_HOST` | `127.0.0.1` | Bind address. Use `0.0.0.0` to share on your local network |
+| `RELAY_PORT` | `8787` | Relay port (the Vite dev proxy reads this too) |
+| `RELAY_STUN_URL` | Google and Cloudflare STUN | Override the STUN server |
+| `RELAY_TURN_URL` | not set | TURN URL(s), comma separated |
+| `RELAY_TURN_USERNAME` | not set | TURN username |
+| `RELAY_TURN_CREDENTIAL` | not set | TURN password |
+| `VITE_RELAY_URL` | not set (same origin) | Public relay URL for a static build, for example on GitHub Pages |
+| `VITE_BASE` | `/` | Base path for a static build, for example `/relay/` on GitHub Pages |
+
+Copy `.env.example` to `.env` to set these values. `.env` is ignored by git.
+
+## Reach your PC from outside your home
+
+A local run only listens on your own machine. To use Relay from another
+network, put the relay behind HTTPS and point the agent at the public URL.
+
+1. Run Relay on a small server or on the home PC with `RELAY_HOST=127.0.0.1`.
+2. Put a TLS reverse proxy in front of port `8787`. Caddy example:
+
+   ```caddyfile
+   relay.example.com {
+       reverse_proxy 127.0.0.1:8787
+   }
+   ```
+
+3. Open `https://relay.example.com` in your browser.
+4. Start the agent with `python agent.py --server https://relay.example.com`.
+5. If the video stays on "Reaching …" on mobile data or strict networks, add
+   TURN credentials from your TURN provider:
+
+   ```env
+   RELAY_TURN_URL=turn:turn.example.com:3478
+   RELAY_TURN_USERNAME=relay
+   RELAY_TURN_CREDENTIAL=secret
+   ```
+
+Never expose a short or default access key to the public internet. The access
+key gives full control of any connected PC. The relay limits failed key
+attempts per address, but a long random key is still your main protection.
+
+## Security and platform notes
+
+- WebRTC media and data channels use DTLS-SRTP encryption. Signaling passes
+  through the relay over HTTPS/WSS when you serve it over TLS.
+- `Ctrl+Alt+Del` cannot be injected by a normal desktop app. Some browsers also
+  keep reserved shortcuts such as `Ctrl+W` and `Ctrl+T` for themselves.
+- Windows protects elevated windows from lower-integrity input. If you need to
+  click inside an app running as administrator, start the terminal that runs
+  the agent as administrator.
+- If a key or mouse button could stay held after a sudden disconnect, the
+  agent releases all held input when the session closes, when the page loses
+  focus, and when you switch mouse modes.
+- **Not included yet:** audio streaming, file transfer, clipboard sync, touch
+  gestures for phones, multi-monitor capture (use `--monitor 2`, `3`, … for
+  one screen at a time), and remote wake from sleep.
+
+## Troubleshooting
+
+**"Cannot reach the relay server yet"** — the relay is not running, the port is
+blocked, or you opened the Vite dev page while the relay process stopped. Check
+the terminal and run `bun run dev` again.
+
+**The PC never appears** — check the agent window. A rejected key prints a
+message and exits. Confirm the agent's `--server` address is reachable from
+that PC and that its URL scheme matches the site (`https` needs `wss`).
+
+**"No answer from your PC"** — the offer reached the relay but no session came
+back. The agent may have stopped, another session may be replacing it, or the
+screen capture failed. Check the agent terminal.
+
+**Connecting on a strict network fails** — add TURN settings above. STUN alone
+cannot connect some NAT combinations.
+
+**Input works for normal apps only** — start the agent as administrator, or
+avoid controlling elevated windows and the UAC secure desktop.
+
+**Screen is tiny or the taskbar is missing** — the agent captures the selected
+whole monitor. Use `--monitor 2` for a second display, or raise the stream cap
+with `--width 2560 --height 1440`.
+
+## Project layout
+
+```text
+agent/
+  agent.py            host agent
+  requirements.txt
+server/
+  index.ts            signaling relay and static server
+web/
+  index.html
+  src/
+    App.tsx           access, dashboard and session flow
+    components/       AccessGate, Dashboard, DeviceCard, SetupPanel, Session, Brand, CopyButton
+    hooks/useRelaySocket.ts
+    lib/format.ts
+    styles.css
+scripts/dev.ts        starts relay + Vite
+.env.example
+vite.config.ts
+package.json
+```
