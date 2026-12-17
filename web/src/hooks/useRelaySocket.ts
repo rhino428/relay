@@ -1,0 +1,169 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { relayWebSocketUrl } from "../lib/relay";
+import type {
+  ConnectionStatus,
+  Device,
+  IceServer,
+  SignalData,
+  SignalListener,
+} from "../types";
+
+type ServerMessage = {
+  type?: string;
+  code?: string;
+  iceServers?: IceServer[];
+  devices?: Device[];
+  from?: string;
+  data?: SignalData;
+  target?: string;
+  reason?: string;
+};
+
+export function useRelaySocket(key: string | null) {
+  const [status, setStatus] = useState<ConnectionStatus>(key ? "connecting" : "idle");
+  const [devices, setDevices] = useState<Device[]>([]);
+  const [iceServers, setIceServers] = useState<IceServer[]>([]);
+  const [generation, setGeneration] = useState(0);
+
+  const wsRef = useRef<WebSocket | null>(null);
+  const listenersRef = useRef<Set<SignalListener>>(new Set());
+
+  useEffect(() => {
+    if (!key) {
+      setStatus("idle");
+      setDevices([]);
+      setIceServers([]);
+      return;
+    }
+
+    let stopped = false;
+    let closedByAuth = false;
+    let failures = 0;
+    let retryTimer: number | undefined;
+    let activeSocket: WebSocket | null = null;
+
+    setStatus("connecting");
+    setDevices([]);
+
+    const connect = () => {
+      if (stopped) return;
+      closedByAuth = false;
+
+      const socket = new WebSocket(relayWebSocketUrl(key));
+      activeSocket = socket;
+      wsRef.current = socket;
+
+      socket.onmessage = (event) => {
+        if (stopped) return;
+        let message: ServerMessage;
+        try {
+          message = JSON.parse(String(event.data)) as ServerMessage;
+        } catch {
+          return;
+        }
+
+        switch (message.type) {
+          case "welcome":
+            failures = 0;
+            setIceServers(
+              Array.isArray(message.iceServers) ? message.iceServers : [],
+            );
+            setDevices(Array.isArray(message.devices) ? message.devices : []);
+            setStatus("connected");
+            break;
+          case "devices":
+            if (Array.isArray(message.devices)) setDevices(message.devices);
+            break;
+          case "signal":
+            if (
+              typeof message.from === "string" &&
+              message.data &&
+              typeof message.data === "object"
+            ) {
+              for (const listener of listenersRef.current) {
+                listener(message.from, message.data);
+              }
+            }
+            break;
+          case "signal-error":
+            if (message.reason === "offline" && typeof message.target === "string") {
+              const target = message.target;
+              setDevices((current) => current.filter((device) => device.id !== target));
+            }
+            break;
+          case "error":
+            if (message.code === "unauthorized") {
+              closedByAuth = true;
+              setStatus("unauthorized");
+              setDevices([]);
+            }
+            break;
+          default:
+            break;
+        }
+      };
+
+      socket.onclose = (event) => {
+        if (wsRef.current === socket) wsRef.current = null;
+        if (stopped) return;
+
+        if (event.code === 4001 || closedByAuth) {
+          setStatus("unauthorized");
+          setDevices([]);
+          return;
+        }
+
+        setStatus("offline");
+        const delay = Math.min(1000 * Math.max(1, failures), 5000);
+        failures += 1;
+        retryTimer = window.setTimeout(connect, delay);
+      };
+
+      socket.onerror = () => {
+        // onclose always follows, and handles the retry.
+      };
+    };
+
+    connect();
+
+    return () => {
+      stopped = true;
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer);
+      if (activeSocket) {
+        activeSocket.onmessage = null;
+        activeSocket.onclose = null;
+        activeSocket.onerror = null;
+        try {
+          activeSocket.close();
+        } catch {
+          // The socket was already closed.
+        }
+      }
+      if (wsRef.current === activeSocket) wsRef.current = null;
+    };
+  }, [key, generation]);
+
+  const subscribe = useCallback((listener: SignalListener) => {
+    listenersRef.current.add(listener);
+    return () => {
+      listenersRef.current.delete(listener);
+    };
+  }, []);
+
+  const sendSignal = useCallback((target: string, data: SignalData) => {
+    const socket = wsRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+    try {
+      socket.send(JSON.stringify({ type: "signal", target, data }));
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const reconnect = useCallback(() => {
+    setGeneration((value) => value + 1);
+  }, []);
+
+  return { status, devices, iceServers, subscribe, sendSignal, reconnect };
+}
