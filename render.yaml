@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: relay-rhino428
+    runtime: node
+    plan: free
+    buildCommand: bun install
+    startCommand: bun run server/index.ts
+    healthCheckPath: /api/health
+    envVars:
+      - key: RELAY_ACCESS_KEY
+        sync: false
+      - key: RELAY_HOST
+        value: 0.0.0.0
+      - key: RELAY_DATA_DIR
+        value: /tmp/relay-data

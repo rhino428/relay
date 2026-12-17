@@ -9,8 +9,9 @@ import {
   type User,
 } from "./accounts";
 
-const PORT = Number(process.env.RELAY_PORT ?? 8787);
-const HOST = process.env.RELAY_HOST ?? "127.0.0.1";
+const PORT = Number(process.env.PORT ?? process.env.RELAY_PORT ?? 8787);
+const HOST =
+  process.env.RELAY_HOST ?? (process.env.PORT ? "0.0.0.0" : "127.0.0.1");
 const DIST_DIR = resolve(import.meta.dir, "../dist");
 const VERSION = "0.1.0";
 const DATA_DIR =
