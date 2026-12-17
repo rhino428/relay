@@ -557,7 +557,7 @@ export function Session({
   useEffect(() => {
     if (phase !== "live") return;
     setShowHint(true);
-    const timer = window.setTimeout(() => setShowHint(false), 7000);
+    const timer = window.setTimeout(() => setShowHint(false), 10000);
     return () => window.clearTimeout(timer);
   }, [phase]);
 
@@ -794,6 +794,18 @@ export function Session({
     };
   }, []);
 
+  // Lock the page while a session is open so iOS does not take touches for panning.
+  useEffect(() => {
+    const root = document.documentElement;
+    const body = document.body;
+    root.classList.add("session-lock");
+    body.classList.add("session-lock");
+    return () => {
+      root.classList.remove("session-lock");
+      body.classList.remove("session-lock");
+    };
+  }, []);
+
   // Touch: drag moves the cursor, tap left-clicks, hold right-clicks, two fingers scroll.
   useEffect(() => {
     const stage = stageRef.current;
@@ -816,10 +828,6 @@ export function Session({
     let lastY = 0;
     let longPressTimer = 0;
     let longPressFired = false;
-    // Pointer events are the first choice for touch and pen. Touch events stay
-    // as a backup for browsers that do not send pointer events.
-    let owner: "touch" | "pointer" | null = null;
-    const pointers = new Map<number, { x: number; y: number }>();
 
     const toPoint = (clientX: number, clientY: number) => {
       const area = getVideoArea();
@@ -875,13 +883,6 @@ export function Session({
       y: (touches[0].clientY + touches[1].clientY) / 2,
     });
 
-    const pointerCentroid = () => {
-      const list = [...pointers.values()];
-      const a = list[0] ?? { x: 0, y: 0 };
-      const b = list[1] ?? a;
-      return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-    };
-
     const sendScroll = (dx: number, dy: number) => {
       scrollX += dx;
       scrollY += dy;
@@ -911,117 +912,14 @@ export function Session({
       }, 500);
     };
 
+    // Secondary defense for iOS: stop the browser from claiming touch gestures.
     const onPointerDown = (event: PointerEvent) => {
       if (phaseRef.current !== "live" || event.pointerType === "mouse") return;
-      if (owner === "touch") return;
-      if (owner === null) owner = "pointer";
-      if (owner !== "pointer") return;
-      event.preventDefault();
-      try {
-        stage.setPointerCapture(event.pointerId);
-      } catch {
-        // Pointer capture can be refused if the pointer is already gone.
-      }
-      pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
-      if (pointers.size === 1) {
-        active = true;
-        longPressFired = false;
-        twoFingerStart = 0;
-        startX = event.clientX;
-        startY = event.clientY;
-        lastX = event.clientX;
-        lastY = event.clientY;
-        startTime = performance.now();
-        moved = false;
-        moveTo(event.clientX, event.clientY);
-        startLongPress();
-      } else if (pointers.size === 2) {
-        active = false;
-        clearLongPress();
-        twoFingerStart = performance.now();
-        twoFingerMoved = false;
-        scrollX = 0;
-        scrollY = 0;
-        const center = pointerCentroid();
-        prevX = center.x;
-        prevY = center.y;
-        twoStartX = center.x;
-        twoStartY = center.y;
-      }
-    };
-
-    const onPointerMove = (event: PointerEvent) => {
-      if (owner !== "pointer" || !pointers.has(event.pointerId)) return;
       if (event.cancelable) event.preventDefault();
-      pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
-      if (pointers.size === 1 && active) {
-        lastX = event.clientX;
-        lastY = event.clientY;
-        if (Math.hypot(event.clientX - startX, event.clientY - startY) > 10) {
-          if (!moved) {
-            moved = true;
-            clearLongPress();
-          }
-        }
-        moveTo(event.clientX, event.clientY);
-      } else if (pointers.size >= 2) {
-        const center = pointerCentroid();
-        const dx = center.x - prevX;
-        const dy = center.y - prevY;
-        prevX = center.x;
-        prevY = center.y;
-        if (Math.hypot(center.x - twoStartX, center.y - twoStartY) > 10) {
-          twoFingerMoved = true;
-        }
-        sendScroll(dx, dy);
-      }
     };
-
-    const finishPointer = (event: PointerEvent, cancelled: boolean) => {
-      if (owner !== "pointer" || !pointers.has(event.pointerId)) return;
-      pointers.delete(event.pointerId);
-      lastTouchRef.current = performance.now();
-      clearLongPress();
-      if (pointers.size === 0) {
-        if (!cancelled) {
-          if (active) {
-            active = false;
-            const duration = performance.now() - startTime;
-            if (!moved && !longPressFired && duration < 450) {
-              const point = toPoint(lastX, lastY);
-              if (point) {
-                clearPendingMove();
-                sendControl({ t: "m", k: "md", b: 0, x: point.x, y: point.y });
-                sendControl({ t: "m", k: "mu", b: 0 });
-              }
-            }
-          } else if (twoFingerStart > 0) {
-            const duration = performance.now() - twoFingerStart;
-            twoFingerStart = 0;
-            if (!twoFingerMoved && duration < 400) {
-              fireRightClick(prevX, prevY);
-            }
-          }
-        } else {
-          active = false;
-          twoFingerStart = 0;
-          clearPendingMove();
-        }
-        longPressFired = false;
-        owner = null;
-      } else if (pointers.size === 1) {
-        // One finger lifted after a two-finger gesture: do not treat it as a tap.
-        active = false;
-      }
-    };
-
-    const onPointerUp = (event: PointerEvent) => finishPointer(event, false);
-    const onPointerCancel = (event: PointerEvent) => finishPointer(event, true);
 
     const onTouchStart = (event: TouchEvent) => {
-      if (phaseRef.current !== "live" || owner === "pointer") return;
-      if (owner === null) owner = "touch";
-      if (owner !== "touch") return;
+      if (phaseRef.current !== "live") return;
       event.preventDefault();
       const touches = event.touches;
       if (touches.length === 1) {
@@ -1053,8 +951,8 @@ export function Session({
     };
 
     const onTouchMove = (event: TouchEvent) => {
-      if (phaseRef.current !== "live" || owner !== "touch") return;
-      if (event.cancelable) event.preventDefault();
+      if (phaseRef.current !== "live") return;
+      event.preventDefault();
       const touches = event.touches;
       if (touches.length === 1 && active) {
         const touch = touches[0];
@@ -1081,7 +979,7 @@ export function Session({
     };
 
     const onTouchEnd = (event: TouchEvent) => {
-      if (phaseRef.current !== "live" || owner !== "touch") return;
+      if (phaseRef.current !== "live") return;
       if (event.cancelable) event.preventDefault();
       const remaining = event.touches.length;
       clearLongPress();
@@ -1112,25 +1010,19 @@ export function Session({
       if (remaining === 0) {
         lastTouchRef.current = performance.now();
         longPressFired = false;
-        owner = null;
       }
     };
 
     const onTouchCancel = () => {
-      if (owner !== "touch") return;
       active = false;
       twoFingerStart = 0;
       longPressFired = false;
       clearLongPress();
       clearPendingMove();
       lastTouchRef.current = performance.now();
-      owner = null;
     };
 
     stage.addEventListener("pointerdown", onPointerDown, { passive: false });
-    stage.addEventListener("pointermove", onPointerMove, { passive: false });
-    stage.addEventListener("pointerup", onPointerUp, { passive: false });
-    stage.addEventListener("pointercancel", onPointerCancel, { passive: false });
     stage.addEventListener("touchstart", onTouchStart, { passive: false });
     stage.addEventListener("touchmove", onTouchMove, { passive: false });
     stage.addEventListener("touchend", onTouchEnd, { passive: false });
@@ -1138,9 +1030,6 @@ export function Session({
     return () => {
       clearLongPress();
       stage.removeEventListener("pointerdown", onPointerDown);
-      stage.removeEventListener("pointermove", onPointerMove);
-      stage.removeEventListener("pointerup", onPointerUp);
-      stage.removeEventListener("pointercancel", onPointerCancel);
       stage.removeEventListener("touchstart", onTouchStart);
       stage.removeEventListener("touchmove", onTouchMove);
       stage.removeEventListener("touchend", onTouchEnd);
@@ -1456,7 +1345,7 @@ export function Session({
           {typeof window !== "undefined" &&
           typeof window.matchMedia === "function" &&
           window.matchMedia("(pointer: coarse)").matches
-            ? "Drag to move the cursor. Tap to click. Hold for right-click. Two fingers scroll."
+            ? "Touch ready: drag moves, tap clicks, hold right-clicks."
             : "Click the screen to send mouse and keyboard input"}
         </div>
       ) : null}
