@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import re
+import sqlite3
 import sys
 import zipfile
 
@@ -18,25 +19,54 @@ def fail(message: str) -> int:
     return 1
 
 
+def owner_keys() -> list[str]:
+    keys: list[str] = []
+    for path in (ROOT / ".env", RELEASE / ".env"):
+        if not path.is_file():
+            continue
+        match = re.search(
+            r"(?m)^RELAY_ACCESS_KEY=(.*)$",
+            path.read_text(encoding="utf-8"),
+        )
+        if match:
+            key = match.group(1).strip()
+            if key and key not in keys:
+                keys.append(key)
+    return keys
+
+
+def active_personal_codes() -> list[str]:
+    db_path = ROOT / "data" / "relay.sqlite"
+    if not db_path.is_file():
+        return []
+    try:
+        with sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True) as db:
+            rows = db.execute(
+                "SELECT access_code FROM users WHERE disabled = 0"
+            ).fetchall()
+    except sqlite3.Error as exc:
+        raise SystemExit(f"Could not read access codes for safety scan: {exc}")
+    codes: list[str] = []
+    for row in rows:
+        code = row[0]
+        # One-character codes like "$" would match ordinary code in the app.
+        if isinstance(code, str) and len(code) >= 4 and code not in codes:
+            codes.append(code)
+    return codes
+
+
 def main() -> int:
     if not IPA.is_file():
         return fail("Missing release/Relay-unsigned.ipa")
     if not GUIDE.is_file():
         return fail("Missing release/README-Share.txt")
 
-    # Make sure the shared IPA contains no private settings or old codes.
-    env_path = ROOT / ".env"
-    owner_key = ""
-    if env_path.is_file():
-        match = re.search(
-            r"(?m)^RELAY_ACCESS_KEY=(.*)$",
-            env_path.read_text(encoding="utf-8"),
-        )
-        if match:
-            owner_key = match.group(1).strip()
-    forbidden = [b"theo123"]
-    if owner_key:
-        forbidden.append(owner_key.encode("utf-8"))
+    # Make sure the shared guide and IPA contain no private keys or codes.
+    secrets = [*owner_keys(), *active_personal_codes()]
+    forbidden = [secret.encode("utf-8") for secret in secrets]
+    guide_text = GUIDE.read_text(encoding="utf-8")
+    if any(secret in guide_text for secret in secrets):
+        return fail("Private string in release/README-Share.txt")
 
     try:
         with zipfile.ZipFile(IPA) as ipa:
