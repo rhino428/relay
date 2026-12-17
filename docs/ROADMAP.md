@@ -32,7 +32,7 @@ Updated: 2026-12-17
       relay stream; accept relay controls for the active session; detect text
       fields for the phone keyboard.
 - [x] Remove temporary debug logging from the relay server and agent.
-- [ ] Push the cleaned PC agent and requirements to GitHub.
+- [x] Push the cleaned PC agent and requirements to GitHub.
 - [ ] Create free Tailscale and Cloudflare accounts (owner action).
 
 ## Phase 1: Stable connection, accounts, and pairing
@@ -61,11 +61,10 @@ Updated: 2026-12-17
 - [ ] Login, devices, pairing, trusted people, and settings screens.
 - [ ] Clean session toolbar and controls while keeping all current controls.
 - [ ] Mobile layout optimized for small screens and touch.
-- [ ] Mobile touch layout.
 
 ## Phase 3: Windows desktop app
 
-- [ ] Tauri app with bundled React UI and PC host agent.
+- [ ] Tauri app with bundled React UI and PC host.
 - [ ] Tray behavior, start with Windows, host and client modes.
 - [ ] Unsigned `.exe` installer built by GitHub Actions.
 - [ ] Auto-update from GitHub Releases.
@@ -77,7 +76,7 @@ Updated: 2026-12-17
 - [ ] Xbox-style touch controller: sticks, ABXY, D-pad, triggers, bumpers,
       start/menu.
 - [ ] Custom keyboard controller: WASD, Space, Shift, Ctrl, and editable keys.
-- [ ] Layout editor: add/remove, move, resize, change key, multiple saved game
+- [ ] Layout editor: add/remove, move, resize, change keys, multiple saved game
       profiles synced to the account.
 - [ ] Host input: virtual Xbox controller with keyboard/mouse fallback.
 - [ ] Low-latency tuning and tests.
@@ -85,5 +84,4 @@ Updated: 2026-12-17
 ## Phase 5: Testing and releases
 
 - [ ] End-to-end tests for web, Windows, iPhone, and PC agent.
-- [ ] Security review: pairing, tokens, rate limits, permissions, revoke.
 - [ ] Release updated website, Windows installer, and unsigned IPA.
