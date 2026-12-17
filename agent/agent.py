@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import ctypes
 import getpass
+import io
 import json
 import os
 import platform
@@ -484,6 +486,9 @@ class RelayAgent:
         self.video_track: Optional[ScreenTrack] = None
         self.input: Optional[InputController] = None
         self.active_client: Optional[str] = None
+        self.ws_mode = False
+        self._ws_task: Optional[asyncio.Task[Any]] = None
+        self._ws_ack = asyncio.Event()
         self._busy = False
         self._closing_peer = False
         self._tasks: set[asyncio.Task[Any]] = set()
@@ -586,6 +591,7 @@ class RelayAgent:
         self.video_track = track
         self.input = input_controller
         self.active_client = client_id
+        self.ws_mode = False
         self._closing_peer = False
 
         @pc.on("datachannel")
@@ -643,6 +649,100 @@ class RelayAgent:
             f"at up to {track.fps} fps. Input is live."
         )
 
+    async def handle_ws_stream(
+        self, client_id: str, requested_fps: Any = None
+    ) -> None:
+        """Stream frames through the relay WebSocket when WebRTC cannot connect."""
+        await self.close_peer(notify=True, release_presence=False)
+
+        fps = self.start_fps
+        if isinstance(requested_fps, (int, float)):
+            fps = int(requested_fps)
+        fps = max(MIN_FPS, min(fps, 15))
+
+        try:
+            track = ScreenTrack(
+                self.monitor_index, fps, self.max_width, self.max_height
+            )
+            input_controller = InputController(track.region)
+        except Exception as exc:
+            log(f"Could not start capture: {exc}")
+            await self.send_ws(
+                {
+                    "type": "signal",
+                    "target": client_id,
+                    "data": {"type": "bye", "reason": f"Capture failed: {exc}"},
+                }
+            )
+            return
+
+        self.video_track = track
+        self.input = input_controller
+        self.active_client = client_id
+        self.ws_mode = True
+        self._ws_ack.clear()
+        self._ws_task = self._spawn(self._ws_frame_loop(client_id, track))
+        await self.set_presence(True)
+        log(
+            f"Browser connected via relay stream. Streaming {track.target_size[0]}x{track.target_size[1]} "
+            f"at up to {track.fps} fps. Input is live."
+        )
+
+    async def _ws_frame_loop(self, client_id: str, track: ScreenTrack) -> None:
+        try:
+            while (
+                self.ws is not None
+                and self.active_client == client_id
+                and self.video_track is track
+            ):
+                try:
+                    frame = await track.recv()
+                except MediaStreamError:
+                    break
+                if (
+                    self.ws is None
+                    or self.active_client != client_id
+                    or self.video_track is not track
+                ):
+                    break
+
+                image = frame.to_image()
+                buffer = io.BytesIO()
+                image.save(buffer, format="JPEG", quality=55)
+                if buffer.tell() > 450_000:
+                    buffer = io.BytesIO()
+                    image.save(buffer, format="JPEG", quality=35)
+                payload = base64.b64encode(buffer.getvalue()).decode("ascii")
+
+                self._ws_ack.clear()
+                await self.send_ws(
+                    {
+                        "type": "signal",
+                        "target": client_id,
+                        "data": {
+                            "type": "frame",
+                            "image": payload,
+                            "width": image.width,
+                            "height": image.height,
+                        },
+                    }
+                )
+                try:
+                    await asyncio.wait_for(self._ws_ack.wait(), timeout=2.0)
+                except asyncio.TimeoutError:
+                    pass
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log(f"Relay stream stopped: {exc.__class__.__name__}")
+        finally:
+            if (
+                self.ws_mode
+                and self.active_client == client_id
+                and self.video_track is track
+            ):
+                await self.close_peer(notify=False, release_presence=True)
+
     async def close_peer(self, notify: bool, release_presence: bool = True) -> None:
         pc = self.pc
         channel = self.channel
@@ -655,11 +755,21 @@ class RelayAgent:
             return
 
         self._closing_peer = True
+        ws_task = self._ws_task
         self.pc = None
         self.channel = None
         self.video_track = None
         self.input = None
         self.active_client = None
+        self.ws_mode = False
+        self._ws_task = None
+        self._ws_ack.set()
+        if (
+            ws_task is not None
+            and ws_task is not asyncio.current_task()
+            and not ws_task.done()
+        ):
+            ws_task.cancel()
 
         if controller is not None:
             try:
@@ -720,17 +830,11 @@ class RelayAgent:
             self._last_input_warning = now
             log(f"Input warning: {exc}")
 
-    def on_control_message(self, raw: str) -> None:
-        try:
-            message = json.loads(raw)
-        except Exception:
-            return
-        if not isinstance(message, dict):
-            return
-
+    def apply_control(self, message: dict[str, Any], reply: Any = None) -> None:
         kind = message.get("t")
         if kind == "p":
-            self.send_channel({"t": "p", "ts": message.get("ts")})
+            if reply is not None:
+                reply({"t": "p", "ts": message.get("ts")})
             return
 
         controller = self.input
@@ -750,10 +854,21 @@ class RelayAgent:
                 track = self.video_track
                 fps = message.get("fps")
                 if track is not None and isinstance(fps, (int, float)):
-                    track.apply_fps(int(fps))
+                    next_fps = int(fps)
+                    if self.ws_mode:
+                        next_fps = min(next_fps, 15)
+                    track.apply_fps(next_fps)
                     log(f"Frame cap set to {track.fps} fps.")
         except Exception as exc:
             self._warn_input(exc)
+
+    def on_control_message(self, raw: str) -> None:
+        try:
+            message = json.loads(raw)
+        except Exception:
+            return
+        if isinstance(message, dict):
+            self.apply_control(message, self.send_channel)
 
     # -- websocket loop -----------------------------------------------------
 
@@ -787,9 +902,29 @@ class RelayAgent:
                 sdp = data.get("sdp")
                 if isinstance(sdp, str) and sdp:
                     await self.handle_offer(client_id, sdp)
+            elif signal_type == "stream":
+                await self.handle_ws_stream(client_id, data.get("fps"))
             elif signal_type == "bye":
                 if client_id == self.active_client:
                     await self.close_peer(notify=False, release_presence=True)
+            elif client_id == self.active_client and self.ws_mode:
+                if signal_type == "ack":
+                    self._ws_ack.set()
+                elif signal_type == "control":
+                    payload = {
+                        key: value
+                        for key, value in data.items()
+                        if key != "type"
+                    }
+                    self.apply_control(payload)
+                elif signal_type == "ping":
+                    await self.send_ws(
+                        {
+                            "type": "signal",
+                            "target": client_id,
+                            "data": {"type": "pong", "ts": data.get("ts")},
+                        }
+                    )
 
     async def run(self) -> int:
         log(f"Relay agent v{VERSION}")
