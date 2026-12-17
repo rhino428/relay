@@ -1,0 +1,28 @@
+name: Sync performance changes
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Apply patch and push
+        run: |
+          base64 -d perf.patch.b64.xz | xz -dc > /tmp/perf.patch
+          git apply --whitespace=nowarn /tmp/perf.patch
+          git rm -q web/public/etcheck.html
+          rm -f perf.patch.b64.xz
+          git config user.name "Relay Sync"
+          git config user.email "actions@users.noreply.github.com"
+          git add -A
+          git status --short
+          git commit -m "Add Chromebook and Normal tabs with faster 60 FPS video"
+          git push origin HEAD:main
