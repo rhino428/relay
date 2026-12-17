@@ -5,10 +5,11 @@ const INSTALL_COMMAND = "cd agent\npip install -r requirements.txt";
 
 type SetupPanelProps = {
   serverUrl: string;
+  extraArgs?: string;
 };
 
-export function SetupPanel({ serverUrl }: SetupPanelProps) {
-  const runCommand = `python agent.py --server ${serverUrl}`;
+export function SetupPanel({ serverUrl, extraArgs = "" }: SetupPanelProps) {
+  const runCommand = `python agent.py --server ${serverUrl}${extraArgs}`;
 
   return (
     <section className="setup" aria-labelledby="setup-title">
@@ -80,7 +81,10 @@ export function SetupPanel({ serverUrl }: SetupPanelProps) {
         <div className="terminal__body" aria-hidden="true">
           <div>
             <span className="t-prompt">$</span>{" "}
-            <span className="t-cmd">python agent.py --server {serverUrl}</span>
+            <span className="t-cmd">
+              python agent.py --server {serverUrl}
+              {extraArgs}
+            </span>
           </div>
           <div>
             <span className="t-dim">Access key:</span>{" "}

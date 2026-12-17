@@ -18,6 +18,7 @@ $Python = Join-Path $Root "agent\.venv\Scripts\python.exe"
 $AgentExe = Join-Path $Root "release\Relay-Agent.exe"
 $Cloudflared = Join-Path $Root "tools\cloudflared.exe"
 $RelayUrl = "http://127.0.0.1:8787"
+$NtfyUrl = "https://ntfy.envs.net"
 
 # Read the access key from .env so it stays out of scripts and logs.
 $env:RELAY_ACCESS_KEY = ""
@@ -92,17 +93,10 @@ while ($true) {
   }
 
   if (-not $agent -or $agent.HasExited) {
-    if (Test-Path -LiteralPath $AgentExe) {
-      $agent = Start-Service-Process -File $AgentExe `
-        -Arguments @("--server", $RelayUrl, "--no-pause") `
-        -OutLog (Join-Path $LogDir "agent.out.log") `
-        -ErrLog (Join-Path $LogDir "agent.err.log")
-    } else {
-      $agent = Start-Service-Process -File $Python `
-        -Arguments @("agent/agent.py", "--server", $RelayUrl) `
-        -OutLog (Join-Path $LogDir "agent.out.log") `
-        -ErrLog (Join-Path $LogDir "agent.err.log")
-    }
+    $agent = Start-Service-Process -File $Python `
+      -Arguments @("agent/agent.py", "--server", $NtfyUrl, "--transport", "ntfy") `
+      -OutLog (Join-Path $LogDir "agent.out.log") `
+      -ErrLog (Join-Path $LogDir "agent.err.log")
   }
 
   Start-Sleep -Seconds 2

@@ -111,7 +111,7 @@ export function AccessGate({
             </div>
             <h2>Connect to your PC</h2>
             <p className="access-card__intro">
-              Enter the access key from your Relay server window. You only need
+              Enter the access key from your Relay agent setup. You only need
               to do this once on this browser.
             </p>
 
@@ -166,8 +166,8 @@ export function AccessGate({
               <p className="form-message form-message--warn" role="status">
                 <WifiOff size={15} />
                 <span>
-                  Cannot reach the relay server yet. Make sure it is running.
-                  Retrying automatically.
+                  Cannot reach the relay service yet. Check your internet
+                  connection. Retrying automatically.
                 </span>
               </p>
             ) : null}

@@ -1,5 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { relayHttpUrl, relayWebSocketUrl } from "../lib/relay";
+import {
+  ntfyHttpBase,
+  ntfyWsBase,
+  isNtfyRelay,
+  relayHttpUrl,
+  relayWebSocketUrl,
+} from "../lib/relay";
+import {
+  decodeNtfyEnvelope,
+  deriveNtfyTopic,
+  encodeNtfyEnvelope,
+  publishNtfyEnvelope,
+  signalDataOf,
+} from "../lib/ntfy";
+import type { RelayEnvelope } from "../lib/ntfy";
 import type {
   ConnectionStatus,
   Device,
@@ -37,6 +51,11 @@ async function relayServerHealthy(): Promise<boolean> {
   }
 }
 
+function makeClientId(): string {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  return `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export function useRelaySocket(key: string | null) {
   const [status, setStatus] = useState<ConnectionStatus>(key ? "connecting" : "idle");
   const [devices, setDevices] = useState<Device[]>([]);
@@ -45,6 +64,9 @@ export function useRelaySocket(key: string | null) {
 
   const wsRef = useRef<WebSocket | null>(null);
   const listenersRef = useRef<Set<SignalListener>>(new Set());
+  const ntfyClientIdRef = useRef<string>("");
+  const ntfyTopicRef = useRef<string>("");
+  const sendQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
     if (!key) {
@@ -52,6 +74,148 @@ export function useRelaySocket(key: string | null) {
       setDevices([]);
       setIceServers([]);
       return;
+    }
+
+    if (isNtfyRelay) {
+      let stopped = false;
+      let retryTimer: number | undefined;
+      let activeSocket: WebSocket | null = null;
+      let welcomed = false;
+      let failures = 0;
+      let topic = "";
+      let messageQueue: Promise<void> = Promise.resolve();
+      const devicesById = new Map<string, Device>();
+      if (!ntfyClientIdRef.current) ntfyClientIdRef.current = makeClientId();
+      const clientId = ntfyClientIdRef.current;
+
+      setStatus("connecting");
+      setDevices([]);
+      setIceServers([]);
+
+      const publishEnvelope = (envelope: RelayEnvelope) => {
+        const activeTopic = topic || ntfyTopicRef.current;
+        if (!activeTopic) return;
+        sendQueueRef.current = sendQueueRef.current
+          .then(async () => {
+            const encoded = await encodeNtfyEnvelope(envelope);
+            await publishNtfyEnvelope(ntfyHttpBase, activeTopic, encoded);
+          })
+          .catch(() => {});
+      };
+
+      const scheduleRetry = () => {
+        if (stopped) return;
+        const delay = Math.min(1000 * Math.max(1, failures), 5000);
+        failures += 1;
+        retryTimer = window.setTimeout(() => {
+          void connect();
+        }, delay);
+      };
+
+      const handleRaw = async (raw: string) => {
+        let frame: { event?: string; message?: unknown };
+        try {
+          frame = JSON.parse(raw) as { event?: string; message?: unknown };
+        } catch {
+          return;
+        }
+        if (frame.event !== "message" || typeof frame.message !== "string") return;
+        const envelope = await decodeNtfyEnvelope(frame.message);
+        if (!envelope || envelope.from === clientId) return;
+
+        if (envelope.k === "register") {
+          const data = envelope.data;
+          if (!data || typeof data !== "object") return;
+          const record = data as { device?: unknown; busy?: unknown };
+          const rawDevice = record.device;
+          if (!rawDevice || typeof rawDevice !== "object") return;
+          const candidate = rawDevice as Partial<Device>;
+          if (typeof candidate.id !== "string" || typeof candidate.name !== "string") {
+            return;
+          }
+          const next = {
+            ...(candidate as Device),
+            online: true,
+            busy: Boolean(record.busy),
+          };
+          devicesById.set(next.id, next);
+          setDevices(Array.from(devicesById.values()));
+          return;
+        }
+
+        if (envelope.k === "signal" && envelope.to === clientId) {
+          if (typeof envelope.from !== "string") return;
+          const data = signalDataOf(envelope);
+          if (!data) return;
+          for (const listener of listenersRef.current) {
+            listener(envelope.from, data);
+          }
+        }
+      };
+
+      const connect = async () => {
+        if (stopped) return;
+        try {
+          if (!topic) topic = await deriveNtfyTopic(key);
+          if (stopped) return;
+          ntfyTopicRef.current = topic;
+          const socket = new WebSocket(`${ntfyWsBase}/${encodeURIComponent(topic)}/ws`);
+          activeSocket = socket;
+          wsRef.current = socket;
+          welcomed = false;
+
+          socket.onopen = () => {
+            if (stopped || activeSocket !== socket) return;
+            welcomed = true;
+            failures = 0;
+            setStatus("connected");
+            publishEnvelope({ v: 1, k: "hello", from: clientId });
+          };
+
+          socket.onmessage = (event) => {
+            if (stopped || activeSocket !== socket) return;
+            const raw = String(event.data);
+            messageQueue = messageQueue.then(() => handleRaw(raw)).catch(() => {});
+          };
+
+          socket.onclose = () => {
+            if (stopped || activeSocket !== socket) return;
+            activeSocket = null;
+            if (wsRef.current === socket) wsRef.current = null;
+            if (!welcomed) setStatus("offline");
+            scheduleRetry();
+          };
+
+          socket.onerror = () => {
+            // onclose always follows and handles the retry.
+          };
+        } catch {
+          if (!stopped) {
+            setStatus("offline");
+            scheduleRetry();
+          }
+        }
+      };
+
+      void connect();
+
+      return () => {
+        stopped = true;
+        if (retryTimer !== undefined) window.clearTimeout(retryTimer);
+        if (activeSocket) {
+          activeSocket.onmessage = null;
+          activeSocket.onclose = null;
+          activeSocket.onerror = null;
+          try {
+            activeSocket.close();
+          } catch {
+            // The socket was already closed.
+          }
+        }
+        if (wsRef.current === activeSocket) wsRef.current = null;
+        ntfyTopicRef.current = "";
+        sendQueueRef.current = Promise.resolve();
+      };
     }
 
     let stopped = false;
@@ -195,6 +359,24 @@ export function useRelaySocket(key: string | null) {
 
   const sendSignal = useCallback((target: string, data: SignalData) => {
     const socket = wsRef.current;
+    if (isNtfyRelay) {
+      const topic = ntfyTopicRef.current;
+      if (!socket || socket.readyState !== WebSocket.OPEN || !topic) return false;
+      const envelope: RelayEnvelope = {
+        v: 1,
+        k: "signal",
+        from: ntfyClientIdRef.current,
+        to: target,
+        data,
+      };
+      sendQueueRef.current = sendQueueRef.current
+        .then(async () => {
+          const encoded = await encodeNtfyEnvelope(envelope);
+          await publishNtfyEnvelope(ntfyHttpBase, topic, encoded);
+        })
+        .catch(() => {});
+      return true;
+    }
     if (!socket || socket.readyState !== WebSocket.OPEN) return false;
     try {
       socket.send(JSON.stringify({ type: "signal", target, data }));

@@ -1,13 +1,14 @@
 import { Lock, MonitorPlay, MousePointer2, Plus, ShieldCheck, X } from "lucide-react";
 import { useState } from "react";
 import { padCount } from "../lib/format";
-import { relayHttpUrl } from "../lib/relay";
+import { relayAgentExtraArgs, relayHttpUrl } from "../lib/relay";
 import type { Device } from "../types";
 import { Brand } from "./Brand";
 import { DeviceCard } from "./DeviceCard";
 import { SetupPanel } from "./SetupPanel";
 
 const AGENT_SERVER_URL = relayHttpUrl();
+const AGENT_EXTRA_ARGS = relayAgentExtraArgs();
 
 const FEATURES = [
   {
@@ -154,7 +155,9 @@ export function Dashboard({ devices, onConnect, onLock }: DashboardProps) {
             </div>
           ) : null}
 
-          {setupVisible ? <SetupPanel serverUrl={AGENT_SERVER_URL} /> : null}
+          {setupVisible ? (
+            <SetupPanel serverUrl={AGENT_SERVER_URL} extraArgs={AGENT_EXTRA_ARGS} />
+          ) : null}
         </section>
 
         <section className="features" aria-label="How Relay works">

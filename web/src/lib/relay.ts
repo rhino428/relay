@@ -4,16 +4,41 @@ const rawConfiguredRelay = (
   ""
 ).trim();
 
+const configuredNtfy = (
+  (import.meta.env.VITE_NTFY_URL as string | undefined) ?? "https://ntfy.envs.net"
+).trim();
+
+export const isNtfyRelay =
+  ((import.meta.env.VITE_RELAY_MODE as string | undefined) ?? "")
+    .trim()
+    .toLowerCase() === "ntfy";
+
 function withScheme(value: string): string {
   if (value.includes("://")) return value;
-  const isLocal = /^(localhost|127\.0\.0\.1)(:|\/|$)/.test(value);
+  const host = value.split(/[/:]/)[0];
+  const isLocal = host === "localhost" || host === "127.0.0.1";
   return `${isLocal ? "http" : "https"}://${value}`;
 }
 
+const ntfyHttp = withScheme(configuredNtfy || "https://ntfy.envs.net").replace(
+  /\/+$/,
+  "",
+);
+
+export const ntfyHttpBase = ntfyHttp;
+export const ntfyWsBase = ntfyHttp.replace(/^http/i, (scheme) =>
+  scheme.toLowerCase() === "https" ? "wss" : "ws",
+);
+
 export function relayHttpUrl(): string {
+  if (isNtfyRelay) return ntfyHttpBase;
   return rawConfiguredRelay
     ? withScheme(rawConfiguredRelay).replace(/\/+$/, "")
     : "http://localhost:8787";
+}
+
+export function relayAgentExtraArgs(): string {
+  return isNtfyRelay ? " --transport ntfy" : "";
 }
 
 export function relayWebSocketUrl(key: string): string {

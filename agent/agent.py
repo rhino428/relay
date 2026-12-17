@@ -12,6 +12,8 @@ import asyncio
 import base64
 import ctypes
 import getpass
+import gzip
+import hashlib
 import io
 import json
 import math
@@ -22,6 +24,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 import uuid
 from pathlib import Path
 from typing import Any, Optional
@@ -116,6 +119,54 @@ class AuthError(Exception):
 
 def log(message: str) -> None:
     print(f"[relay] {message}", flush=True)
+
+
+def normalize_relay_key(key: str) -> str:
+    return "".join(
+        char
+        for char in key.strip().upper()
+        if ("A" <= char <= "Z") or ("0" <= char <= "9")
+    )
+
+
+def ntfy_topic_for_key(key: str) -> str:
+    normalized = normalize_relay_key(key)
+    digest = hashlib.sha256(f"relay-v1:{normalized}".encode("utf-8")).hexdigest()
+    return f"relay-{digest[:32]}"
+
+
+def encode_ntfy_envelope(envelope: dict[str, Any]) -> str:
+    raw = json.dumps(envelope, separators=(",", ":")).encode("utf-8")
+    compressed = gzip.compress(raw)
+    encoded = base64.urlsafe_b64encode(compressed).decode("ascii").rstrip("=")
+    return f"gz.{encoded}"
+
+
+def decode_ntfy_envelope(payload: Any) -> Optional[dict[str, Any]]:
+    if not isinstance(payload, str):
+        return None
+    try:
+        if payload.startswith("gz."):
+            encoded = payload[3:]
+            encoded += "=" * (-len(encoded) % 4)
+            raw = gzip.decompress(base64.urlsafe_b64decode(encoded.encode("ascii")))
+        elif payload.startswith("js."):
+            encoded = payload[3:]
+            encoded += "=" * (-len(encoded) % 4)
+            raw = base64.urlsafe_b64decode(encoded.encode("ascii"))
+        else:
+            return None
+        value = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return None
+    if (
+        not isinstance(value, dict)
+        or value.get("v") != 1
+        or value.get("k") not in ("hello", "register", "signal")
+        or not isinstance(value.get("from"), str)
+    ):
+        return None
+    return value
 
 
 def is_admin() -> bool:
@@ -862,6 +913,18 @@ class InputController:
 class RelayAgent:
     def __init__(self, args: argparse.Namespace, key: str, device_id: str) -> None:
         self.server_url = args.server.rstrip("/")
+        self.transport = str(getattr(args, "transport", "ws") or "ws").strip().lower()
+        self.ntfy_mode = self.transport == "ntfy"
+        self.ntfy_base = (
+            str(
+                getattr(args, "ntfy_server", "")
+                or os.environ.get("RELAY_NTFY_SERVER")
+                or "https://ntfy.envs.net"
+            )
+            .strip()
+            .rstrip("/")
+        )
+        self.ntfy_topic = ntfy_topic_for_key(key) if self.ntfy_mode else ""
         self.key = key
         self.device_id = device_id
         self.monitor_index = args.monitor
@@ -903,7 +966,11 @@ class RelayAgent:
         }
 
         self.ws: Any = None
-        self.ice_servers: list[dict[str, Any]] = []
+        self.ice_servers: list[dict[str, Any]] = (
+            [{"urls": ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"]}]
+            if self.ntfy_mode
+            else []
+        )
         self.pc: Optional[RTCPeerConnection] = None
         self.channel: Any = None
         self.video_track: Optional[ScreenTrack] = None
@@ -933,7 +1000,64 @@ class RelayAgent:
             f"?role=agent&key={quote(self.key, safe='')}"
         )
 
+    def ntfy_ws_url(self) -> str:
+        base = self.ntfy_base
+        if base.startswith("https://"):
+            base = "wss://" + base[len("https://") :]
+        elif base.startswith("http://"):
+            base = "ws://" + base[len("http://") :]
+        return f"{base}/{quote(self.ntfy_topic, safe='')}/ws"
+
+    def _publish_ntfy(self, encoded: str) -> None:
+        request = urllib.request.Request(
+            f"{self.ntfy_base}/{quote(self.ntfy_topic, safe='')}",
+            data=encoded.encode("utf-8"),
+            headers={"Content-Type": "text/plain; charset=utf-8"},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=12) as response:
+            response.read(1024)
+
     async def send_ws(self, payload: dict[str, Any]) -> None:
+        if getattr(self, "ntfy_mode", False):
+            kind = payload.get("type")
+            envelope: Optional[dict[str, Any]] = None
+            if kind == "signal":
+                envelope = {
+                    "v": 1,
+                    "k": "signal",
+                    "from": self.device_id,
+                    "to": payload.get("target"),
+                    "data": payload.get("data"),
+                }
+            elif kind in ("register", "presence"):
+                envelope = {
+                    "v": 1,
+                    "k": "register",
+                    "from": self.device_id,
+                    "data": {
+                        "device": payload.get("device") or self.device,
+                        "busy": (
+                            bool(payload.get("busy"))
+                            if kind == "presence"
+                            else bool(self._busy)
+                        ),
+                    },
+                }
+            if envelope is None:
+                return
+            encoded = encode_ntfy_envelope(envelope)
+            if len(encoded.encode("utf-8")) > 3900:
+                log("Signal message is too large for the relay.")
+                return
+            try:
+                await asyncio.to_thread(self._publish_ntfy, encoded)
+            except Exception as exc:
+                now = time.monotonic()
+                if now - getattr(self, "_last_publish_warning", 0.0) > 5.0:
+                    self._last_publish_warning = now
+                    log(f"Relay publish warning: {exc.__class__.__name__}")
+            return
         ws = self.ws
         if ws is None:
             return
@@ -1124,6 +1248,18 @@ class RelayAgent:
         self, client_id: str, requested_fps: Any = None
     ) -> None:
         """Stream frames through the relay WebSocket when WebRTC cannot connect."""
+        if getattr(self, "ntfy_mode", False):
+            await self.send_ws(
+                {
+                    "type": "signal",
+                    "target": client_id,
+                    "data": {
+                        "type": "bye",
+                        "reason": "Video could not connect on this network.",
+                    },
+                }
+            )
+            return
         # Switching the same browser from WebRTC to the relay stream must not
         # send it a fake "bye". That used to show "Session ended" on the phone.
         notify = self.active_client is not None and self.active_client != client_id
@@ -1385,6 +1521,32 @@ class RelayAgent:
 
     # -- websocket loop -----------------------------------------------------
 
+    async def handle_ntfy_event(self, raw: Any) -> None:
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", "ignore")
+        if not isinstance(raw, str):
+            return
+        try:
+            frame = json.loads(raw)
+        except Exception:
+            return
+        if not isinstance(frame, dict) or frame.get("event") != "message":
+            return
+        envelope = decode_ntfy_envelope(frame.get("message"))
+        if not envelope or envelope.get("from") == self.device_id:
+            return
+        kind = envelope.get("k")
+        if kind == "hello":
+            await self.send_ws({"type": "register", "device": self.device})
+            return
+        if kind == "signal" and envelope.get("to") == self.device_id:
+            data = envelope.get("data")
+            sender = envelope.get("from")
+            if isinstance(data, dict) and isinstance(sender, str):
+                await self.handle_message(
+                    json.dumps({"type": "signal", "from": sender, "data": data})
+                )
+
     async def handle_message(self, raw: Any) -> None:
         if isinstance(raw, bytes):
             return
@@ -1454,7 +1616,12 @@ class RelayAgent:
             f"Screen   {self.monitor['width']}x{self.monitor['height']} -> "
             f"{self.stream_size[0]}x{self.stream_size[1]} @ {self.start_fps} fps"
         )
-        log(f"Relay    {self.ws_url().split('?')[0]}")
+        relay_label = (
+            f"{self.ntfy_base} (ntfy relay)"
+            if self.ntfy_mode
+            else self.ws_url().split("?")[0]
+        )
+        log(f"Relay    {relay_label}")
         log(
             "Privilege  "
             + (
@@ -1470,7 +1637,7 @@ class RelayAgent:
             while True:
                 try:
                     async with ws_connect(
-                        self.ws_url(),
+                        self.ntfy_ws_url() if self.ntfy_mode else self.ws_url(),
                         max_size=4 * 1024 * 1024,
                         ping_interval=20,
                         ping_timeout=20,
@@ -1480,10 +1647,16 @@ class RelayAgent:
                         backoff = 2.0
                         self._failed_connects = 0
                         await self.send_ws({"type": "register", "device": self.device})
-                        log(f"Connected to relay at {self.server_url}. PC is online.")
+                        if self.ntfy_mode:
+                            log(f"Connected to relay at {self.ntfy_base}. PC is online.")
+                        else:
+                            log(f"Connected to relay at {self.server_url}. PC is online.")
                         self.warm_uia()
                         async for raw in ws:
-                            await self.handle_message(raw)
+                            if self.ntfy_mode:
+                                await self.handle_ntfy_event(raw)
+                            else:
+                                await self.handle_message(raw)
                 except AuthError as exc:
                     log(str(exc))
                     return 2
@@ -1513,7 +1686,8 @@ class RelayAgent:
                     backoff = min(backoff * 1.5, 12.0)
                 finally:
                     self.ws = None
-                    await self.close_peer(notify=False, release_presence=False)
+                    if not self.ntfy_mode:
+                        await self.close_peer(notify=False, release_presence=False)
         finally:
             await self.close_peer(notify=False, release_presence=False)
 
@@ -1573,6 +1747,17 @@ def parse_args() -> argparse.Namespace:
         "--key",
         default=os.environ.get("RELAY_ACCESS_KEY"),
         help="Access key from the relay server (or set RELAY_ACCESS_KEY)",
+    )
+    parser.add_argument(
+        "--transport",
+        choices=["ws", "ntfy"],
+        default="ws",
+        help="Signaling transport: ws (local relay) or ntfy (default: ws)",
+    )
+    parser.add_argument(
+        "--ntfy-server",
+        default=os.environ.get("RELAY_NTFY_SERVER", "https://ntfy.envs.net"),
+        help="ntfy relay base URL (default: https://ntfy.envs.net)",
     )
     parser.add_argument(
         "--name",
@@ -1667,7 +1852,11 @@ def main() -> int:
 
     device_id = load_device_id()
     try:
-        already_online = asyncio.run(device_is_online(args.server, key, device_id))
+        already_online = (
+            False
+            if getattr(args, "transport", "ws") == "ntfy"
+            else asyncio.run(device_is_online(args.server, key, device_id))
+        )
     except Exception:
         already_online = False
     if already_online:
