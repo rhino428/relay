@@ -6,6 +6,8 @@ import { createRoot } from "react-dom/client";
 import App from "./App";
 import "./styles.css";
 import "./mobile.css";
+import "./theme.css";
+import "./gaming.css";
 import "./autoUpdate";
 
 const container = document.getElementById("root");

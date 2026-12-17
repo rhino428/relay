@@ -1,11 +1,21 @@
 import type { ServerWebSocket } from "bun";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { extname, resolve, sep } from "node:path";
+import {
+  AccountError,
+  AccountsStore,
+  type DeviceInfo,
+  type User,
+} from "./accounts";
 
 const PORT = Number(process.env.RELAY_PORT ?? 8787);
 const HOST = process.env.RELAY_HOST ?? "127.0.0.1";
 const DIST_DIR = resolve(import.meta.dir, "../dist");
 const VERSION = "0.1.0";
+const DATA_DIR =
+  process.env.RELAY_DATA_DIR?.trim() || resolve(import.meta.dir, "../data");
+const store = new AccountsStore(resolve(DATA_DIR, "relay.sqlite"));
 
 /* ------------------------------------------------------------------ */
 /*  Access key                                                         */
@@ -24,6 +34,21 @@ function normalizeKey(value: unknown): string {
   return typeof value === "string"
     ? value.trim().toUpperCase().replace(/[^A-Z0-9]/g, "")
     : "";
+}
+
+try {
+  const envPath = resolve(import.meta.dir, "../.env");
+  for (const rawLine of readFileSync(envPath, "utf-8").split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const eq = line.indexOf("=");
+    if (eq <= 0) continue;
+    if (line.slice(0, eq).trim() !== "RELAY_ACCESS_KEY") continue;
+    const value = line.slice(eq + 1).trim().replace(/^["']|["']$/g, "");
+    if (value) process.env.RELAY_ACCESS_KEY = value;
+  }
+} catch {
+  // Fall back to the environment if .env is unavailable.
 }
 
 const configuredKey = process.env.RELAY_ACCESS_KEY?.trim() ?? "";
@@ -87,11 +112,16 @@ if (turnUrl) {
 
 type Role = "web" | "agent";
 
+type AuthKind = "legacy" | "user" | "device";
+
 type WSData = {
   role: Role;
   id: string;
   authed: boolean;
+  authKind: AuthKind;
+  userId: string | null;
   deviceId: string | null;
+  deviceToken: string | null;
 };
 
 type Device = {
@@ -120,6 +150,8 @@ type AgentEntry = {
 
 const webClients = new Map<string, ServerWebSocket<WSData>>();
 const agents = new Map<string, AgentEntry>();
+const activeSessions = new Map<string, string>();
+const pairingTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const authFailures = new Map<string, { count: number; resetAt: number }>();
 const AUTH_WINDOW_MS = 10 * 60 * 1000;
 const AUTH_MAX_FAILURES = 12;
@@ -192,12 +224,168 @@ function listDevices() {
     ...device,
     online: true,
     busy,
+    paired: true,
   }));
 }
 
+function storedDevice(
+  deviceId: string,
+  info: DeviceInfo,
+  online: boolean,
+  busy: boolean,
+) {
+  return {
+    id: deviceId,
+    name: text(info.name, 48) || "Home PC",
+    os: text(info.os, 40) || "Desktop",
+    hostname: text(info.hostname, 48),
+    version: text(info.version, 16),
+    cpu: text(info.cpu, 80),
+    gpu: text(info.gpu, 80),
+    cores: numberInRange(info.cores, 1, 512, 1),
+    memoryGb: numberInRange(info.memoryGb, 0, 4096, 0),
+    screen: {
+      width: numberInRange(info.screen?.width, 1, 15360, 1920),
+      height: numberInRange(info.screen?.height, 1, 15360, 1080),
+    },
+    stream: {
+      width: numberInRange(info.stream?.width, 1, 15360, 1920),
+      height: numberInRange(info.stream?.height, 1, 15360, 1080),
+      fps: numberInRange(info.stream?.fps, 1, 144, 30),
+    },
+    online,
+    busy,
+    paired: true,
+  };
+}
+
+function devicesForClient(ws: ServerWebSocket<WSData>): unknown[] {
+  if (ws.data.authKind === "user" && ws.data.userId) {
+    return store.listDevicesForUser(ws.data.userId).map((item) => {
+      const entry = agents.get(item.id);
+      return {
+        ...storedDevice(item.id, item.info, Boolean(entry), entry?.busy ?? false),
+        permission: item.permission,
+      };
+    });
+  }
+  return listDevices();
+}
+
 function broadcastDevices(): void {
-  const payload = JSON.stringify({ type: "devices", devices: listDevices() });
-  for (const client of webClients.values()) safeSend(client, payload);
+  for (const client of webClients.values()) {
+    safeSend(
+      client,
+      JSON.stringify({ type: "devices", devices: devicesForClient(client) }),
+    );
+  }
+}
+
+function clearPairingTimer(deviceId: string): void {
+  const timer = pairingTimers.get(deviceId);
+  if (timer) {
+    clearTimeout(timer);
+    pairingTimers.delete(deviceId);
+  }
+}
+
+function schedulePairingRefresh(
+  deviceId: string,
+  ws: ServerWebSocket<WSData>,
+): void {
+  clearPairingTimer(deviceId);
+  const timer = setTimeout(() => {
+    pairingTimers.delete(deviceId);
+    const current = agents.get(deviceId);
+    if (
+      current?.ws === ws &&
+      !store.getDevice(deviceId)?.ownerUserId
+    ) {
+      sendPairingCode(deviceId, ws);
+    }
+  }, 9 * 60 * 1000);
+  pairingTimers.set(deviceId, timer);
+}
+
+function sendPairingCode(
+  deviceId: string,
+  ws: ServerWebSocket<WSData>,
+): void {
+  try {
+    const { code, expiresAt } = store.createPairingCode(deviceId);
+    safeSend(ws, JSON.stringify({ type: "pairingCode", code, expiresAt }));
+    schedulePairingRefresh(deviceId, ws);
+  } catch {
+    // The device was paired or removed.
+  }
+}
+
+function endActiveSession(
+  deviceId: string,
+  reason: string,
+  onlyClientId?: string,
+): void {
+  const clientId = activeSessions.get(deviceId);
+  if (!clientId) return;
+  if (onlyClientId && clientId !== onlyClientId) return;
+  activeSessions.delete(deviceId);
+  const web = webClients.get(clientId);
+  if (web) {
+    safeSend(
+      web,
+      JSON.stringify({
+        type: "signal",
+        from: deviceId,
+        data: { type: "bye", reason },
+      }),
+    );
+  }
+  const agent = agents.get(deviceId);
+  if (agent) {
+    safeSend(
+      agent.ws,
+      JSON.stringify({
+        type: "signal",
+        from: clientId,
+        data: { type: "bye" },
+      }),
+    );
+  }
+}
+
+function disconnectUser(userId: string): void {
+  for (const [clientId, ws] of Array.from(webClients.entries())) {
+    if (ws.data.userId !== userId) continue;
+    for (const [deviceId, activeClient] of Array.from(activeSessions.entries())) {
+      if (activeClient === clientId) {
+        endActiveSession(deviceId, "Access removed.", clientId);
+      }
+    }
+    safeSend(
+      ws,
+      JSON.stringify({
+        type: "error",
+        code: "unauthorized",
+        message: "Account is not active.",
+      }),
+    );
+    try {
+      ws.close(4001, "unauthorized");
+    } catch {
+      // Already closed.
+    }
+    webClients.delete(clientId);
+  }
+  broadcastDevices();
+}
+
+function endSessionsForRemovedShare(deviceId: string, userId: string): void {
+  const clientId = activeSessions.get(deviceId);
+  if (!clientId) return;
+  const ws = webClients.get(clientId);
+  if (ws?.data.userId === userId) {
+    endActiveSession(deviceId, "Access removed.", clientId);
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -223,6 +411,46 @@ function handleWebMessage(ws: ServerWebSocket<WSData>, message: any): void {
     return;
   }
 
+  if (ws.data.authKind === "user" && ws.data.userId) {
+    const access = store.getDeviceAccess(ws.data.userId, target);
+    if (!access) {
+      safeSend(
+        ws,
+        JSON.stringify({
+          type: "signal-error",
+          target,
+          reason: "forbidden",
+        }),
+      );
+      return;
+    }
+    const inputType = typeof data.t === "string" ? data.t : "";
+    if (
+      access === "view" &&
+      data.type === "control" &&
+      !["p", "ack", "diag"].includes(inputType)
+    ) {
+      safeSend(
+        ws,
+        JSON.stringify({
+          type: "signal-error",
+          target,
+          reason: "forbidden",
+        }),
+      );
+      return;
+    }
+  }
+
+  if (data.type === "offer" || data.type === "stream") {
+    activeSessions.set(target, ws.data.id);
+  } else if (
+    data.type === "bye" &&
+    activeSessions.get(target) === ws.data.id
+  ) {
+    activeSessions.delete(target);
+  }
+
   safeSend(
     agent.ws,
     JSON.stringify({ type: "signal", from: ws.data.id, data }),
@@ -234,6 +462,45 @@ function handleAgentMessage(ws: ServerWebSocket<WSData>, message: any): void {
     const device = sanitizeDevice(message.device);
     if (!device) return;
 
+    if (
+      ws.data.authKind === "device" &&
+      ws.data.deviceId &&
+      ws.data.deviceId !== device.id
+    ) {
+      safeSend(
+        ws,
+        JSON.stringify({
+          type: "error",
+          code: "invalid_device",
+          message: "Device token does not match this PC.",
+        }),
+      );
+      ws.close(4001, "invalid_device");
+      return;
+    }
+
+    let saved: ReturnType<AccountsStore["registerDevice"]>;
+    try {
+      saved = store.registerDevice({
+        deviceId: device.id,
+        info: device as unknown as DeviceInfo,
+        deviceToken:
+          ws.data.authKind === "device"
+            ? ws.data.deviceToken ?? undefined
+            : undefined,
+      });
+    } catch (err) {
+      const messageText =
+        err instanceof AccountError ? err.message : "Device registration failed.";
+      const code = err instanceof AccountError ? err.code : "device_error";
+      safeSend(
+        ws,
+        JSON.stringify({ type: "error", code, message: messageText }),
+      );
+      ws.close(4001, "unauthorized");
+      return;
+    }
+
     const existing = agents.get(device.id);
     if (existing && existing.ws !== ws) {
       existing.ws.close(4002, "replaced");
@@ -241,7 +508,32 @@ function handleAgentMessage(ws: ServerWebSocket<WSData>, message: any): void {
 
     ws.data.deviceId = device.id;
     agents.set(device.id, { ws, device, busy: false });
+
+    if (saved.issuedToken) {
+      safeSend(
+        ws,
+        JSON.stringify({ type: "deviceToken", token: saved.issuedToken }),
+      );
+    }
+    if (saved.pairingCode) {
+      safeSend(
+        ws,
+        JSON.stringify({ type: "pairingCode", code: saved.pairingCode }),
+      );
+      schedulePairingRefresh(device.id, ws);
+    }
+
     broadcastDevices();
+    return;
+  }
+
+  if (message.type === "pairingCodeRequest") {
+    const deviceId = ws.data.deviceId;
+    if (!deviceId) return;
+    if (store.getDevice(deviceId)?.ownerUserId) return;
+    const entry = agents.get(deviceId);
+    if (!entry || entry.ws !== ws) return;
+    sendPairingCode(deviceId, ws);
     return;
   }
 
@@ -265,6 +557,12 @@ function handleAgentMessage(ws: ServerWebSocket<WSData>, message: any): void {
     if (!target || !data || typeof data !== "object") return;
     const client = webClients.get(target);
     if (!client) return;
+    if (client.data.authKind === "user" && client.data.userId) {
+      if (!store.getDeviceAccess(client.data.userId, deviceId)) return;
+    }
+    if (data.type === "bye" && activeSessions.get(deviceId) === target) {
+      activeSessions.delete(deviceId);
+    }
     safeSend(
       client,
       JSON.stringify({ type: "signal", from: deviceId, data }),
@@ -410,7 +708,10 @@ const server = Bun.serve<WSData>({
         role: roleParam,
         id: randomUUID(),
         authed,
+        authKind: "legacy",
+        userId: null,
         deviceId: null,
+        deviceToken: null,
       };
 
       if (serverInstance.upgrade(request, { data })) return;

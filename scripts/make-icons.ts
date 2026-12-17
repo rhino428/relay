@@ -7,8 +7,8 @@ import { deflateSync } from "node:zlib";
 
 type RGB = [number, number, number];
 
-const ORANGE: RGB = [255, 92, 53];
-const INK: RGB = [8, 9, 10];
+const BLUE: RGB = [31, 122, 255];
+const INK: RGB = [255, 255, 255];
 
 type Rect = { x0: number; y0: number; x1: number; y1: number; r: number };
 
@@ -38,11 +38,11 @@ function sampleColor(x: number, y: number, rounded: boolean): [number, number, n
     insideRoundedRect(STAND_BASE, x, y)
   ) {
     if (insideRoundedRect(SCREEN_FRAME, x, y) && insideRoundedRect(SCREEN_GLASS, x, y)) {
-      return insideRoundedRect(CURSOR, x, y) ? [...INK, 255] : [...ORANGE, 255];
+      return insideRoundedRect(CURSOR, x, y) ? [...INK, 255] : [...BLUE, 255];
     }
     return [...INK, 255];
   }
-  return [...ORANGE, 255];
+  return [...BLUE, 255];
 }
 
 function render(size: number, rounded: boolean): Buffer {

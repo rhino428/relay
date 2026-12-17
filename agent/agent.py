@@ -14,6 +14,7 @@ import ctypes
 import getpass
 import io
 import json
+import math
 import os
 import platform
 import socket
@@ -46,6 +47,11 @@ from pynput.keyboard import KeyCode
 from pynput.mouse import Button
 from pynput.mouse import Controller as MouseController
 
+try:  # optional virtual Xbox controller (needs ViGEmBus on Windows)
+    import vgamepad as _vgamepad
+except Exception:  # pragma: no cover - the dependency is optional
+    _vgamepad = None
+
 try:  # websockets >= 13
     from websockets.asyncio.client import connect as ws_connect
 except ImportError:  # websockets 12
@@ -55,6 +61,54 @@ VERSION = "0.1.0"
 MIN_FPS = 5
 MAX_FPS = 60
 
+# Browser key codes that need the Windows extended-key flag.
+EXTENDED_VKS = {
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    44,
+    45,
+    46,
+    91,
+    92,
+    93,
+    106,
+    109,
+    110,
+    111,
+    144,
+    145,
+}
+MODIFIER_VKS = {16: 160, 17: 162, 18: 164}  # generic -> left-hand VK
+
+# Keyboard/mouse fallback for the on-screen Xbox controller.
+FALLBACK_GAMEPAD_KEYS = {
+    0: 32,  # A -> Space
+    1: 8,  # B -> Backspace
+    2: 82,  # X -> R
+    3: 69,  # Y -> E
+    4: 81,  # LB -> Q
+    5: 70,  # RB -> F
+    8: 9, 9: 27,  # View -> Tab, Menu -> Esc
+    12: 38, 13: 40, 14: 37, 15: 39,  # D-pad -> arrows
+}
+FALLBACK_GAMEPAD_MOUSE = {6: 0, 7: 2}  # LT -> left click, RT -> right click
+
+
+def make_key_code(vk: int) -> KeyCode:
+    mapped = MODIFIER_VKS.get(vk, vk)
+    if platform.system() == "Windows" and vk in EXTENDED_VKS:
+        try:
+            return KeyCode.from_vk(mapped, _flags=1)
+        except Exception:
+            pass
+    return KeyCode.from_vk(mapped)
+
 
 class AuthError(Exception):
     """The relay server rejected our access key."""
@@ -62,6 +116,15 @@ class AuthError(Exception):
 
 def log(message: str) -> None:
     print(f"[relay] {message}", flush=True)
+
+
+def is_admin() -> bool:
+    if platform.system() != "Windows":
+        return False
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -416,12 +479,44 @@ BUTTONS = {
 
 
 class InputController:
-    def __init__(self, region: dict[str, int]) -> None:
-        self._mouse = MouseController()
-        self._keyboard = KeyboardController()
+    def __init__(
+        self,
+        region: dict[str, int],
+        mouse: Any = None,
+        keyboard: Any = None,
+        enable_virtual_gamepad: bool = True,
+    ) -> None:
+        self._mouse = mouse if mouse is not None else MouseController()
+        self._keyboard = keyboard if keyboard is not None else KeyboardController()
         self._region = region
         self._keys: set[int] = set()
         self._buttons: set[int] = set()
+        self._gp_buttons: set[int] = set()
+        self._gp_keys: set[int] = set()
+        self._gp_stick_keys: set[int] = set()
+        self._gp_mouse_buttons: set[int] = set()
+        self._gp_left = (0.0, 0.0)
+        self._gp_right = (0.0, 0.0)
+        self._gp_virtual: Any = None
+        self._gp_look_thread: Optional[threading.Thread] = None
+        self._gp_look_stop = threading.Event()
+        self._gp_lock = threading.Lock()
+        if enable_virtual_gamepad:
+            self._setup_virtual_gamepad()
+
+    def _setup_virtual_gamepad(self) -> None:
+        if _vgamepad is None:
+            log("Virtual Xbox controller library not installed; using keyboard/mouse fallback.")
+            return
+        try:
+            self._gp_virtual = _vgamepad.VX360Gamepad()
+            log("Virtual Xbox controller ready.")
+        except Exception as exc:
+            log(
+                "Virtual Xbox controller unavailable "
+                f"({exc.__class__.__name__}); using keyboard/mouse fallback."
+            )
+            self._gp_virtual = None
 
     def _absolute_point(self, x: float, y: float) -> tuple[int, int]:
         left = self._region["left"]
@@ -479,22 +574,24 @@ class InputController:
     def key(self, vk: int, pressed: bool) -> None:
         if vk <= 0 or vk > 255:
             return
+        code = make_key_code(vk)
         if pressed:
             if vk in self._keys:
                 return
-            self._keyboard.press(KeyCode.from_vk(vk))
+            self._keyboard.press(code)
             self._keys.add(vk)
         else:
             if vk in self._keys:
-                self._keyboard.release(KeyCode.from_vk(vk))
+                self._keyboard.release(code)
                 self._keys.discard(vk)
             else:
                 try:
-                    self._keyboard.release(KeyCode.from_vk(vk))
+                    self._keyboard.release(code)
                 except Exception:
                     pass
 
     def release_all(self) -> None:
+        self.gamepad_release()
         for button in list(self._buttons):
             target = BUTTONS.get(button)
             if target is None:
@@ -507,10 +604,234 @@ class InputController:
 
         for vk in list(self._keys):
             try:
-                self._keyboard.release(KeyCode.from_vk(vk))
+                self._keyboard.release(make_key_code(vk))
             except Exception:
                 pass
         self._keys.clear()
+
+    # -- on-screen Xbox controller -----------------------------------------
+
+    def _virtual_button(self, index: int, pressed: bool) -> None:
+        gamepad = self._gp_virtual
+        if gamepad is None or _vgamepad is None:
+            return
+        if index == 6:
+            gamepad.left_trigger(255 if pressed else 0)
+            gamepad.update()
+            return
+        if index == 7:
+            gamepad.right_trigger(255 if pressed else 0)
+            gamepad.update()
+            return
+        buttons = _vgamepad.XUSB_BUTTON
+        mapping = {
+            0: buttons.XUSB_GAMEPAD_A,
+            1: buttons.XUSB_GAMEPAD_B,
+            2: buttons.XUSB_GAMEPAD_X,
+            3: buttons.XUSB_GAMEPAD_Y,
+            4: buttons.XUSB_GAMEPAD_LEFT_SHOULDER,
+            5: buttons.XUSB_GAMEPAD_RIGHT_SHOULDER,
+            8: buttons.XUSB_GAMEPAD_BACK,
+            9: buttons.XUSB_GAMEPAD_START,
+            12: buttons.XUSB_GAMEPAD_DPAD_UP,
+            13: buttons.XUSB_GAMEPAD_DPAD_DOWN,
+            14: buttons.XUSB_GAMEPAD_DPAD_LEFT,
+            15: buttons.XUSB_GAMEPAD_DPAD_RIGHT,
+        }
+        button = mapping.get(index)
+        if button is None:
+            return
+        if pressed:
+            gamepad.press_button(button=button)
+        else:
+            gamepad.release_button(button=button)
+        gamepad.update()
+
+    def _fallback_key(self, vk: int, pressed: bool) -> None:
+        code = make_key_code(vk)
+        if pressed:
+            if vk in self._gp_keys or vk in self._keys:
+                return
+            self._keyboard.press(code)
+            self._gp_keys.add(vk)
+            return
+        if vk not in self._gp_keys:
+            return
+        self._gp_keys.discard(vk)
+        if vk in self._keys:
+            return
+        try:
+            self._keyboard.release(code)
+        except Exception:
+            pass
+
+    def _fallback_mouse_button(self, index: int, pressed: bool) -> None:
+        button = FALLBACK_GAMEPAD_MOUSE.get(index)
+        if button is None:
+            return
+        target = BUTTONS.get(button)
+        if target is None:
+            return
+        if pressed:
+            if index in self._gp_mouse_buttons:
+                return
+            self._gp_mouse_buttons.add(index)
+            if button in self._buttons:
+                return
+            self._mouse.press(target)
+            return
+        if index not in self._gp_mouse_buttons:
+            return
+        self._gp_mouse_buttons.discard(index)
+        if button in self._buttons:
+            return
+        try:
+            self._mouse.release(target)
+        except Exception:
+            pass
+
+    def _fallback_button(self, index: int, pressed: bool) -> None:
+        if index in FALLBACK_GAMEPAD_MOUSE:
+            self._fallback_mouse_button(index, pressed)
+            return
+        vk = FALLBACK_GAMEPAD_KEYS.get(index)
+        if vk is None:
+            return
+        if pressed:
+            if index in self._gp_buttons:
+                return
+            self._gp_buttons.add(index)
+            self._fallback_key(vk, True)
+            return
+        if index not in self._gp_buttons:
+            return
+        self._gp_buttons.discard(index)
+        self._fallback_key(vk, False)
+
+    def _fallback_left_stick(self, x: float, y: float) -> None:
+        deadzone = 0.32
+        desired: set[int] = set()
+        if y < -deadzone:
+            desired.add(87)  # W
+        if y > deadzone:
+            desired.add(83)  # S
+        if x < -deadzone:
+            desired.add(65)  # A
+        if x > deadzone:
+            desired.add(68)  # D
+        for vk in list(self._gp_stick_keys - desired):
+            self._gp_stick_keys.discard(vk)
+            self._fallback_key(vk, False)
+        for vk in list(desired - self._gp_stick_keys):
+            self._gp_stick_keys.add(vk)
+            self._fallback_key(vk, True)
+
+    def _look_step(self, dt: float) -> None:
+        x, y = self._gp_right
+
+        def axis(value: float) -> float:
+            deadzone = 0.18
+            if abs(value) <= deadzone:
+                return 0.0
+            return math.copysign(
+                (abs(value) - deadzone) / (1.0 - deadzone), value
+            )
+
+        dx = axis(x) * 1.05 * dt
+        dy = axis(y) * 1.05 * dt
+        if dx != 0.0 or dy != 0.0:
+            self.move_relative(dx, dy)
+
+    def _look_loop(self, stop: threading.Event) -> None:
+        last = time.perf_counter()
+        while not stop.is_set():
+            now = time.perf_counter()
+            dt = max(0.001, min(0.05, now - last))
+            last = now
+            self._look_step(dt)
+            stop.wait(1 / 60)
+
+    def _ensure_look_thread(self) -> None:
+        with self._gp_lock:
+            if self._gp_look_thread is not None and self._gp_look_thread.is_alive():
+                return
+            self._gp_look_stop = threading.Event()
+            thread = threading.Thread(
+                target=self._look_loop,
+                args=(self._gp_look_stop,),
+                daemon=True,
+            )
+            self._gp_look_thread = thread
+            thread.start()
+
+    def apply_gamepad(self, message: dict[str, Any]) -> None:
+        kind = message.get("k")
+        if kind == "b":
+            index = message.get("i")
+            if not isinstance(index, (int, float)):
+                return
+            pressed = bool(message.get("v"))
+            if self._gp_virtual is not None:
+                self._virtual_button(int(index), pressed)
+            else:
+                self._fallback_button(int(index), pressed)
+            return
+        if kind == "a":
+            index = message.get("i")
+            x = max(-1.0, min(1.0, float(message.get("x", 0) or 0)))
+            y = max(-1.0, min(1.0, float(message.get("y", 0) or 0)))
+            if index == 0:
+                self._gp_left = (x, y)
+                if self._gp_virtual is not None:
+                    self._gp_virtual.left_joystick(
+                        x_value=int(round(x * 32767)),
+                        y_value=int(round(-y * 32767)),
+                    )
+                    self._gp_virtual.update()
+                else:
+                    self._fallback_left_stick(x, y)
+            elif index == 2:
+                self._gp_right = (x, y)
+                if self._gp_virtual is not None:
+                    self._gp_virtual.right_joystick(
+                        x_value=int(round(x * 32767)),
+                        y_value=int(round(-y * 32767)),
+                    )
+                    self._gp_virtual.update()
+                elif abs(x) > 0.18 or abs(y) > 0.18:
+                    self._ensure_look_thread()
+            return
+        if kind == "release":
+            self.gamepad_release()
+
+    def gamepad_release(self) -> None:
+        self._gp_look_stop.set()
+        with self._gp_lock:
+            self._gp_look_thread = None
+        self._gp_left = (0.0, 0.0)
+        self._gp_right = (0.0, 0.0)
+        for vk in list(self._gp_stick_keys):
+            self._gp_stick_keys.discard(vk)
+            self._fallback_key(vk, False)
+        for index in list(self._gp_buttons):
+            self._fallback_button(index, False)
+        for vk in list(self._gp_keys):
+            self._fallback_key(vk, False)
+        for index in list(self._gp_mouse_buttons):
+            self._fallback_mouse_button(index, False)
+        if self._gp_virtual is not None:
+            try:
+                reset = getattr(self._gp_virtual, "reset", None)
+                if callable(reset):
+                    reset()
+                else:
+                    self._gp_virtual.left_joystick(x_value=0, y_value=0)
+                    self._gp_virtual.right_joystick(x_value=0, y_value=0)
+                    self._gp_virtual.left_trigger(0)
+                    self._gp_virtual.right_trigger(0)
+                self._gp_virtual.update()
+            except Exception:
+                pass
 
     def apply_mouse(self, message: dict[str, Any]) -> None:
         kind = message.get("k")
@@ -595,6 +916,7 @@ class RelayAgent:
         self._closing_peer = False
         self._tasks: set[asyncio.Task[Any]] = set()
         self._last_input_warning = 0.0
+        self._last_input_log = 0.0
         self._uia_warmed = False
         self._failed_connects = 0
 
@@ -990,6 +1312,7 @@ class RelayAgent:
             return
 
         if kind == "diag":
+            log(f"Client info: {str(message.get('v', ''))[:120]}")
             return
 
         if kind == "probe":
@@ -1012,6 +1335,13 @@ class RelayAgent:
         if controller is None:
             return
 
+        if kind in ("m", "k", "gp", "release"):
+            now = time.monotonic()
+            if now - getattr(self, "_last_input_log", 0.0) > 2.0:
+                self._last_input_log = now
+                detail = message.get("k") or message.get("vk") or ""
+                log(f"Input received: {kind}/{detail}")
+
         try:
             if kind == "m":
                 controller.apply_mouse(message)
@@ -1029,6 +1359,8 @@ class RelayAgent:
                     vk = message.get("vk")
                     if isinstance(vk, (int, float)):
                         controller.key(int(vk), action == "kd")
+            elif kind == "gp":
+                controller.apply_gamepad(message)
             elif kind == "release":
                 controller.release_all()
             elif kind == "s":
@@ -1123,6 +1455,14 @@ class RelayAgent:
             f"{self.stream_size[0]}x{self.stream_size[1]} @ {self.start_fps} fps"
         )
         log(f"Relay    {self.ws_url().split('?')[0]}")
+        log(
+            "Privilege  "
+            + (
+                "administrator"
+                if is_admin()
+                else "standard user (admin windows like Task Manager may block input)"
+            )
+        )
         log("Waiting for a browser to connect. Keep this window open. Press Ctrl+C to stop.")
 
         backoff = 2.0
@@ -1157,6 +1497,12 @@ class RelayAgent:
                             "Check --key or RELAY_ACCESS_KEY."
                         )
                         return 2
+                    if code == 4002:
+                        log(
+                            "Another Relay agent is already running for this PC. "
+                            "Stop the old agent, then start this one again."
+                        )
+                        return 3
                     self._failed_connects += 1
                     if self._failed_connects == 1 or self._failed_connects % 5 == 0:
                         log(
@@ -1175,6 +1521,43 @@ class RelayAgent:
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
+
+
+def load_local_env() -> None:
+    """Load RELAY_* settings from the nearest .env file."""
+    candidates: list[Path] = []
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        candidates.extend([exe_dir / ".env", exe_dir.parent / ".env"])
+    candidates.append(Path.cwd() / ".env")
+
+    for path in candidates:
+        try:
+            lines = path.resolve().read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for raw in lines:
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            name, value = line.split("=", 1)
+            name = name.strip()
+            if not name.startswith("RELAY_"):
+                continue
+            if name != "RELAY_ACCESS_KEY" and name in os.environ:
+                continue
+            os.environ[name] = value.strip().strip('"').strip("'")
+        return
+
+
+def pause_on_error() -> None:
+    if not getattr(sys, "frozen", False) or "--no-pause" in sys.argv:
+        return
+    try:
+        if sys.stdin and sys.stdin.isatty():
+            input("Press Enter to close...")
+    except Exception:
+        pass
 
 
 def parse_args() -> argparse.Namespace:
@@ -1220,6 +1603,7 @@ def parse_args() -> argparse.Namespace:
         default=int(os.environ.get("RELAY_MAX_HEIGHT", "1080")),
         help="Maximum stream height, 0 = native (default: 1080)",
     )
+    parser.add_argument("--no-pause", action="store_true", help=argparse.SUPPRESS)
     return parser.parse_args()
 
 
@@ -1238,8 +1622,38 @@ def resolve_key(cli_key: Optional[str]) -> str:
     return ""
 
 
+def ws_parts(server_url: str) -> tuple[str, str, str]:
+    raw = server_url if "://" in server_url else f"http://{server_url}"
+    parsed = urlparse(raw)
+    scheme = "wss" if parsed.scheme in ("https", "wss") else "ws"
+    host = parsed.netloc or parsed.path
+    base_path = parsed.path.rstrip("/") if parsed.netloc else ""
+    return scheme, host, base_path
+
+
+async def device_is_online(server_url: str, key: str, device_id: str) -> bool:
+    scheme, host, base_path = ws_parts(server_url)
+    url = f"{scheme}://{host}{base_path}/ws?role=web&key={quote(key, safe='')}"
+    try:
+        async with ws_connect(url, open_timeout=4, close_timeout=1) as ws:
+            raw = await asyncio.wait_for(ws.recv(), timeout=4)
+            message = json.loads(raw)
+            if not isinstance(message, dict):
+                return False
+            devices = message.get("devices")
+            if not isinstance(devices, list):
+                return False
+            for device in devices:
+                if isinstance(device, dict) and device.get("id") == device_id:
+                    return bool(device.get("online", True))
+    except Exception:
+        return False
+    return False
+
+
 def main() -> int:
     enable_dpi_awareness()
+    load_local_env()
     args = parse_args()
     key = resolve_key(args.key)
     if not key:
@@ -1248,20 +1662,54 @@ def main() -> int:
             "or type the key when asked.",
             file=sys.stderr,
         )
+        pause_on_error()
         return 2
 
+    device_id = load_device_id()
     try:
-        agent = RelayAgent(args, key, load_device_id())
+        already_online = asyncio.run(device_is_online(args.server, key, device_id))
+    except Exception:
+        already_online = False
+    if already_online:
+        if getattr(sys, "frozen", False):
+            log("Relay agent is already running in the background for this PC.")
+            log(f"Your PC is online at {args.server}.")
+            log(
+                "Stop the old background agent first if you want this window to host instead."
+            )
+            pause_on_error()
+            return 0
+        if not is_admin():
+            # A supervisor may start this copy while an elevated agent is hosting.
+            # Stay alive as a standby instead of fighting for the device slot.
+            log("Another Relay agent is already hosting this PC. Standing by.")
+            while True:
+                time.sleep(5)
+                try:
+                    if not asyncio.run(
+                        device_is_online(args.server, key, device_id)
+                    ):
+                        log("The other Relay agent stopped. Taking over.")
+                        break
+                except Exception:
+                    pass
+
+    try:
+        agent = RelayAgent(args, key, device_id)
     except Exception as exc:
         print(f"Could not start Relay agent: {exc}", file=sys.stderr)
+        pause_on_error()
         return 1
 
     try:
-        return asyncio.run(agent.run())
+        code = asyncio.run(agent.run())
     except KeyboardInterrupt:
         print()
         log("Stopped.")
         return 0
+    if code != 0:
+        pause_on_error()
+    return code
 
 
 if __name__ == "__main__":

@@ -44,7 +44,7 @@ export function AccessGate({
     onSubmit(value);
   };
 
-  let buttonLabel = "Unlock control room";
+  let buttonLabel = "Open Relay";
   if (connecting) buttonLabel = "Linking to relay";
   else if (offline) buttonLabel = "Retry connection";
 
@@ -108,7 +108,7 @@ export function AccessGate({
                 <LockKeyhole size={16} />
               </span>
             </div>
-            <h2>Open your control room</h2>
+            <h2>Connect to your PC</h2>
             <p className="access-card__intro">
               Enter the access key from your Relay server window. You only need
               to do this once on this browser.

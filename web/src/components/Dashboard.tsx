@@ -66,7 +66,7 @@ export function Dashboard({ devices, onConnect, onLock }: DashboardProps) {
             onClick={onLock}
           >
             <Lock size={14} />
-            <span>Lock</span>
+            <span>Sign out</span>
           </button>
         </div>
       </header>

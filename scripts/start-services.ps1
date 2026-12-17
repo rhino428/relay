@@ -15,6 +15,7 @@ if (-not (Test-Path -LiteralPath $Bun)) {
   if ($cmd) { $Bun = $cmd.Source }
 }
 $Python = Join-Path $Root "agent\.venv\Scripts\python.exe"
+$AgentExe = Join-Path $Root "release\Relay-Agent.exe"
 $Cloudflared = Join-Path $Root "tools\cloudflared.exe"
 $RelayUrl = "http://127.0.0.1:8787"
 
@@ -91,10 +92,17 @@ while ($true) {
   }
 
   if (-not $agent -or $agent.HasExited) {
-    $agent = Start-Service-Process -File $Python `
-      -Arguments @("agent/agent.py", "--server", $RelayUrl) `
-      -OutLog (Join-Path $LogDir "agent.out.log") `
-      -ErrLog (Join-Path $LogDir "agent.err.log")
+    if (Test-Path -LiteralPath $AgentExe) {
+      $agent = Start-Service-Process -File $AgentExe `
+        -Arguments @("--server", $RelayUrl, "--no-pause") `
+        -OutLog (Join-Path $LogDir "agent.out.log") `
+        -ErrLog (Join-Path $LogDir "agent.err.log")
+    } else {
+      $agent = Start-Service-Process -File $Python `
+        -Arguments @("agent/agent.py", "--server", $RelayUrl) `
+        -OutLog (Join-Path $LogDir "agent.out.log") `
+        -ErrLog (Join-Path $LogDir "agent.err.log")
+    }
   }
 
   Start-Sleep -Seconds 2

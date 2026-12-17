@@ -22,6 +22,9 @@ import type {
   SignalData,
   SignalListener,
 } from "../types";
+import { isRemoteKeyboardTarget, virtualKey } from "../lib/keyboard";
+import { attachSoftKeyboard, resetTextInput } from "../lib/softKeyboard";
+import { GamingControls } from "./GamingControls";
 
 type SessionProps = {
   device: Device;
@@ -40,73 +43,8 @@ const DEFAULT_ICE_SERVERS: IceServer[] = [
 ];
 
 const FPS_OPTIONS = [60, 30, 20] as const;
-const TOUCH_BUILD = "touch-8";
-
-const SPECIAL_VK: Record<string, number> = {
-  Backspace: 8,
-  Tab: 9,
-  Enter: 13,
-  NumpadEnter: 13,
-  ShiftLeft: 16,
-  ShiftRight: 16,
-  ControlLeft: 17,
-  ControlRight: 17,
-  AltLeft: 18,
-  AltRight: 18,
-  Pause: 19,
-  CapsLock: 20,
-  Escape: 27,
-  Space: 32,
-  PageUp: 33,
-  PageDown: 34,
-  End: 35,
-  Home: 36,
-  ArrowLeft: 37,
-  ArrowUp: 38,
-  ArrowRight: 39,
-  ArrowDown: 40,
-  PrintScreen: 44,
-  Insert: 45,
-  Delete: 46,
-  MetaLeft: 91,
-  MetaRight: 92,
-  ContextMenu: 93,
-  NumpadMultiply: 106,
-  NumpadAdd: 107,
-  NumpadSubtract: 109,
-  NumpadDecimal: 110,
-  NumpadDivide: 111,
-  NumLock: 144,
-  ScrollLock: 145,
-  Semicolon: 186,
-  Equal: 187,
-  Comma: 188,
-  Minus: 189,
-  Period: 190,
-  Slash: 191,
-  Backquote: 192,
-  BracketLeft: 219,
-  Backslash: 220,
-  BracketRight: 221,
-  Quote: 222,
-  IntlBackslash: 226,
-};
-
-for (let digit = 0; digit <= 9; digit += 1) {
-  SPECIAL_VK[`Numpad${digit}`] = 96 + digit;
-}
-for (let index = 1; index <= 12; index += 1) {
-  SPECIAL_VK[`F${index}`] = 111 + index;
-}
-
-function virtualKey(event: KeyboardEvent): number {
-  const { code } = event;
-  const special = SPECIAL_VK[code];
-  if (special) return special;
-  if (code.startsWith("Key") && code.length === 4) return code.charCodeAt(3);
-  if (code.startsWith("Digit") && code.length === 6) return code.charCodeAt(5);
-  return event.keyCode > 0 ? event.keyCode : 0;
-}
+const TOUCH_BUILD = "touch-11";
+const TOUCH_LOOK_SENSITIVITY = 1.5;
 
 function waitForIceGathering(
   pc: RTCPeerConnection,
@@ -201,6 +139,7 @@ export function Session({
   } | null>(null);
   const [showHint, setShowHint] = useState(false);
   const [barHidden, setBarHidden] = useState(false);
+  const [gamingOpen, setGamingOpen] = useState(false);
   const [editableFocused, setEditableFocused] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const textInputRef = useRef<HTMLInputElement>(null);
@@ -251,7 +190,7 @@ export function Session({
     }
     if (!coarsePointerRef.current || !input) return;
     if (document.activeElement === input) return;
-    input.value = "";
+    resetTextInput(input);
     try {
       input.focus({ preventScroll: true });
     } catch {
@@ -276,6 +215,7 @@ export function Session({
 
     setVideoReady(false);
     setControlOpen(false);
+    setGamingOpen(false);
     setConnState("new");
     setPing(null);
     setFps(null);
@@ -782,58 +722,16 @@ export function Session({
     [sendControl, sendKeyTap],
   );
 
-  // Soft keyboard: the hidden input receives phone keyboard text and sends it
-  // to the PC. beforeinput handles typing and deletes without browser changes.
+  // Soft keyboard: keep a hidden sentinel character so phones always send a
+  // backspace event when the user taps their keyboard's backspace key.
   useEffect(() => {
     const input = textInputRef.current;
     if (!input) return;
-
-    const handleBeforeInput = (event: Event) => {
-      if (phaseRef.current !== "live") return;
-      const inputEvent = event as InputEvent;
-      const inputType = inputEvent.inputType;
-      if (inputType === "insertText" || inputType === "insertReplacementText") {
-        event.preventDefault();
-        sendRemoteText(inputEvent.data ?? "");
-      } else if (
-        inputType === "insertLineBreak" ||
-        inputType === "insertParagraph"
-      ) {
-        event.preventDefault();
-        sendKeyTap(13);
-      } else if (inputType === "deleteContentBackward") {
-        event.preventDefault();
-        sendKeyTap(8);
-      } else if (inputType === "deleteContentForward") {
-        event.preventDefault();
-        sendKeyTap(46);
-      }
-    };
-
-    const handleInput = (event: Event) => {
-      if (phaseRef.current !== "live") return;
-      if ((event as InputEvent).isComposing) return;
-      const value = input.value;
-      if (!value) return;
-      input.value = "";
-      sendRemoteText(value);
-    };
-
-    const handleCompositionEnd = () => {
-      const value = input.value;
-      if (!value) return;
-      input.value = "";
-      if (phaseRef.current === "live") sendRemoteText(value);
-    };
-
-    input.addEventListener("beforeinput", handleBeforeInput);
-    input.addEventListener("input", handleInput);
-    input.addEventListener("compositionend", handleCompositionEnd);
-    return () => {
-      input.removeEventListener("beforeinput", handleBeforeInput);
-      input.removeEventListener("input", handleInput);
-      input.removeEventListener("compositionend", handleCompositionEnd);
-    };
+    return attachSoftKeyboard(input, {
+      isLive: () => phaseRef.current === "live",
+      sendKeyTap,
+      sendRemoteText,
+    });
   }, [sendKeyTap, sendRemoteText]);
 
   // Keyboard: sent while the session is live. Keys are mapped to Windows
@@ -841,24 +739,28 @@ export function Session({
   useEffect(() => {
     if (phase !== "live") return;
 
+    const softAllowed = [
+      "Tab",
+      "Escape",
+      "ArrowLeft",
+      "ArrowRight",
+      "ArrowUp",
+      "ArrowDown",
+      "Home",
+      "End",
+    ];
+    const hiddenInput = textInputRef.current;
+
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing) return;
-      if (event.target === textInputRef.current) {
-        const softAllowed = [
-          "Tab",
-          "Escape",
-          "ArrowLeft",
-          "ArrowRight",
-          "ArrowUp",
-          "ArrowDown",
-          "Home",
-          "End",
-        ];
+      if (!isRemoteKeyboardTarget(event.target, hiddenInput)) return;
+      if (event.target === hiddenInput) {
         if (!softAllowed.includes(event.key)) return;
       }
       const vk = virtualKey(event);
       if (!vk) return;
       event.preventDefault();
+      event.stopPropagation();
       if (event.repeat) return;
       if (heldKeysRef.current.has(vk)) return;
       heldKeysRef.current.add(vk);
@@ -866,35 +768,27 @@ export function Session({
     };
 
     const handleKeyUp = (event: KeyboardEvent) => {
-      if (event.target === textInputRef.current) {
-        const softAllowed = [
-          "Tab",
-          "Escape",
-          "ArrowLeft",
-          "ArrowRight",
-          "ArrowUp",
-          "ArrowDown",
-          "Home",
-          "End",
-        ];
+      if (!isRemoteKeyboardTarget(event.target, hiddenInput)) return;
+      if (event.target === hiddenInput) {
         if (!softAllowed.includes(event.key)) return;
       }
       const vk = virtualKey(event);
       if (!vk) return;
       if (!heldKeysRef.current.has(vk)) return;
       event.preventDefault();
+      event.stopPropagation();
       heldKeysRef.current.delete(vk);
       sendControl({ t: "k", k: "ku", vk });
     };
 
     const handleBlur = () => releaseAllControls();
 
-    window.addEventListener("keydown", handleKeyDown);
-    window.addEventListener("keyup", handleKeyUp);
+    window.addEventListener("keydown", handleKeyDown, true);
+    window.addEventListener("keyup", handleKeyUp, true);
     window.addEventListener("blur", handleBlur);
     return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-      window.removeEventListener("keyup", handleKeyUp);
+      window.removeEventListener("keydown", handleKeyDown, true);
+      window.removeEventListener("keyup", handleKeyUp, true);
       window.removeEventListener("blur", handleBlur);
       releaseAllControls();
     };
@@ -1020,6 +914,7 @@ export function Session({
     let lastY = 0;
     let longPressTimer = 0;
     let longPressFired = false;
+    let tapSkipLogged = false;
     const seen = { pointer: false, start: false, move: false, end: false, cancel: false };
     const diag = (value: string) => sendControl({ t: "diag", v: value });
     const inStage = (target: EventTarget | null) =>
@@ -1105,7 +1000,7 @@ export function Session({
           longPressFired = true;
           active = false;
         }
-      }, 500);
+      }, 600);
     };
 
     // Secondary defense for iOS: stop the browser from claiming touch gestures.
@@ -1158,7 +1053,9 @@ export function Session({
         } else {
           pendingProbeRef.current = null;
         }
-        moveTo(touch.clientX, touch.clientY);
+        if (mouseModeRef.current !== "game") {
+          moveTo(touch.clientX, touch.clientY);
+        }
         startLongPress();
       } else if (touches.length === 2) {
         active = false;
@@ -1186,15 +1083,32 @@ export function Session({
       const touches = event.touches;
       if (touches.length === 1 && active) {
         const touch = touches[0];
+        const previousX = lastX;
+        const previousY = lastY;
         lastX = touch.clientX;
         lastY = touch.clientY;
-        if (Math.hypot(touch.clientX - startX, touch.clientY - startY) > 10) {
+        if (Math.hypot(touch.clientX - startX, touch.clientY - startY) > 18) {
           if (!moved) {
             moved = true;
             clearLongPress();
           }
         }
-        moveTo(touch.clientX, touch.clientY);
+        if (mouseModeRef.current === "game") {
+          const area = getVideoArea();
+          if (area && area.width > 0 && area.height > 0) {
+            const dx =
+              ((touch.clientX - previousX) / area.width) *
+              TOUCH_LOOK_SENSITIVITY;
+            const dy =
+              ((touch.clientY - previousY) / area.height) *
+              TOUCH_LOOK_SENSITIVITY;
+            if (dx !== 0 || dy !== 0) {
+              sendControl({ t: "m", k: "mr", dx, dy });
+            }
+          }
+        } else {
+          moveTo(touch.clientX, touch.clientY);
+        }
       } else if (touches.length >= 2) {
         const center = centroid(touches);
         const dx = center.x - prevX;
@@ -1222,7 +1136,15 @@ export function Session({
           active = false;
           const duration = performance.now() - startTime;
           const changed = event.changedTouches[0];
-          if (!moved && !longPressFired && duration < 450 && changed) {
+          const canTap =
+            !moved && !longPressFired && duration < 650 && Boolean(changed);
+          if (!canTap && !tapSkipLogged) {
+            tapSkipLogged = true;
+            diag(
+              `tap-skipped:moved=${moved}:long=${longPressFired}:dur=${Math.round(duration)}:changed=${Boolean(changed)}`,
+            );
+          }
+          if (canTap && changed) {
             const point = toPoint(changed.clientX, changed.clientY);
             if (point) {
               clearPendingMove();
@@ -1241,7 +1163,7 @@ export function Session({
               const input = textInputRef.current;
               if (input) {
                 if (editable === true) {
-                  input.value = "";
+                  resetTextInput(input);
                   try {
                     input.focus({ preventScroll: true });
                   } catch {
@@ -1423,7 +1345,7 @@ export function Session({
   let cursor: string = "default";
   if (phase === "live") {
     if (mouseMode === "game") cursor = locked ? "none" : "pointer";
-    else cursor = "crosshair";
+    else cursor = "default";
   }
 
   return (
@@ -1440,17 +1362,15 @@ export function Session({
         spellCheck={false}
         tabIndex={-1}
         aria-label="Remote keyboard input"
-        onFocus={() => setKeyboardOpen(true)}
+        onFocus={(event) => {
+          setKeyboardOpen(true);
+          resetTextInput(event.currentTarget);
+        }}
         onBlur={() => {
           setKeyboardOpen(false);
           setEditableFocused(false);
         }}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") {
-            event.preventDefault();
-            sendKeyTap(13);
-          }
-        }}
+
       />
       <button
         type="button"
@@ -1491,7 +1411,7 @@ export function Session({
         />
       </button>
 
-      {barHidden ? (
+      {barHidden && !gamingOpen ? (
         <button
           type="button"
           className="bar__reveal"
@@ -1501,7 +1421,8 @@ export function Session({
         >
           <ChevronDown size={17} />
         </button>
-      ) : (
+      ) : null}
+      {!barHidden ? (
       <header className="session-bar">
         <div className="bar__identity">
           <button
@@ -1591,6 +1512,23 @@ export function Session({
 
           <button
             type="button"
+            className={`bar__icon bar__pad-toggle${gamingOpen ? " is-active" : ""}`}
+            onClick={() => {
+              setGamingOpen((current) => {
+                const next = !current;
+                if (next) setBarHidden(true);
+                return next;
+              });
+            }}
+            aria-label="Gaming controls"
+            aria-pressed={gamingOpen}
+            title="Gaming controls"
+          >
+            <Gamepad2 size={16} />
+          </button>
+
+          <button
+            type="button"
             className="bar__icon"
             onClick={() => void toggleFullscreen()}
             aria-label={fullscreen ? "Exit fullscreen" : "Enter fullscreen"}
@@ -1615,7 +1553,7 @@ export function Session({
           </button>
         </div>
       </header>
-      )}
+      ) : null}
 
       {phase === "live" &&
       editableFocused &&
@@ -1627,7 +1565,7 @@ export function Session({
           onClick={() => {
             const input = textInputRef.current;
             if (!input) return;
-            input.value = "";
+            resetTextInput(input);
             try {
               input.focus({ preventScroll: true });
             } catch {
@@ -1639,6 +1577,13 @@ export function Session({
         >
           <Keyboard size={18} />
         </button>
+      ) : null}
+
+      {phase === "live" && gamingOpen ? (
+        <GamingControls
+          sendControl={sendControl}
+          onClose={() => setGamingOpen(false)}
+        />
       ) : null}
 
       {phase === "starting" ? (
@@ -1665,7 +1610,11 @@ export function Session({
         </div>
       ) : null}
 
-      {phase === "live" && mouseMode === "game" && !locked ? (
+      {phase === "live" &&
+      mouseMode === "game" &&
+      !locked &&
+      !gamingOpen &&
+      !coarsePointerRef.current ? (
         <div className="stage-prompt" aria-hidden="true">
           <MousePointer2 size={15} />
           <strong>Click to capture mouse</strong>
@@ -1673,12 +1622,15 @@ export function Session({
         </div>
       ) : null}
 
-      {phase === "live" && showHint && mouseMode === "desktop" ? (
+      {phase === "live" &&
+      showHint &&
+      !gamingOpen &&
+      (mouseMode === "desktop" || coarsePointerRef.current) ? (
         <div className="stage-hint" aria-hidden="true">
-          {typeof window !== "undefined" &&
-          typeof window.matchMedia === "function" &&
-          window.matchMedia("(pointer: coarse)").matches
-            ? `Touch ${TOUCH_BUILD}: drag moves, tap clicks, hold right-clicks, tap text to type.`
+          {coarsePointerRef.current
+            ? mouseMode === "game"
+              ? `Touch ${TOUCH_BUILD}: drag to look, tap to click, hold to right-click, tap text to type.`
+              : `Touch ${TOUCH_BUILD}: drag moves, tap clicks, hold right-clicks, tap text to type.`
             : "Click the screen to send mouse and keyboard input"}
         </div>
       ) : null}
