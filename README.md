@@ -157,6 +157,11 @@ saved on your account and for your access code in this browser.
 - On the host PC window, type `N` + Enter to randomize the pairing code. This
   also stops the active session and removes old pairings. Type `S` + Enter to
   stop the active session without changing the code.
+- After sign-in, the website **Downloads** panel lists `Relay-Share.zip`,
+  `Relay-Agent.exe`, `Relay-Server.exe`, and `Relay-unsigned.ipa`. The relay
+  server sends these files only after it accepts the access code. The page
+  shows no download links before sign-in. `Relay-Pack.zip` stays private
+  because it contains `.env`.
 - The relay owner signs in with the server access key to see the user list
   and change or add personal access codes. The server writes all active codes
   to `access-codes.txt` on the server computer, with each person's name above

@@ -49,6 +49,9 @@ const HOST =
   process.env.RELAY_HOST ?? (process.env.PORT ? "0.0.0.0" : "127.0.0.1");
 const DIST_DIR =
   process.env.RELAY_DIST_DIR?.trim() || resolve(APP_DIR, "dist");
+const DOWNLOADS_DIR =
+  process.env.RELAY_DOWNLOADS_DIR?.trim() ||
+  (COMPILED ? APP_DIR : resolve(APP_DIR, "release"));
 const VERSION = "0.1.0";
 const DATA_DIR =
   process.env.RELAY_DATA_DIR?.trim() || resolve(APP_DIR, "data");
@@ -768,6 +771,19 @@ const API_HEADERS: Record<string, string> = {
   "Cache-Control": "no-store",
 };
 
+const PUBLIC_DOWNLOADS = [
+  "Relay-Share.zip",
+  "Relay-Agent.exe",
+  "Relay-unsigned.ipa",
+  "Relay-Server.exe",
+] as const;
+
+const DOWNLOAD_CONTENT_TYPES: Record<string, string> = {
+  ".zip": "application/zip",
+  ".exe": "application/octet-stream",
+  ".ipa": "application/octet-stream",
+};
+
 function apiJson(data: unknown, status = 200): Response {
   return Response.json(data, { status, headers: API_HEADERS });
 }
@@ -948,6 +964,49 @@ async function handleApi(request: Request, url: URL, ip: string): Promise<Respon
     } catch (err) {
       return apiError(err);
     }
+  }
+
+  if (path === "/api/downloads" && request.method === "GET") {
+    const files: { name: string; size: number }[] = [];
+    for (const name of PUBLIC_DOWNLOADS) {
+      const file = Bun.file(resolve(DOWNLOADS_DIR, name));
+      if (!(await file.exists())) continue;
+      files.push({ name, size: file.size });
+    }
+    return apiJson({ files });
+  }
+
+  const downloadMatch = path.match(/^\/api\/downloads\/([^/]+)$/);
+  if (downloadMatch && request.method === "GET") {
+    let name: string;
+    try {
+      name = decodeURIComponent(downloadMatch[1]);
+    } catch {
+      return apiJson({ error: "Download not found.", code: "not_found" }, 404);
+    }
+    if (!(PUBLIC_DOWNLOADS as readonly string[]).includes(name)) {
+      return apiJson({ error: "Download not found.", code: "not_found" }, 404);
+    }
+    const file = Bun.file(resolve(DOWNLOADS_DIR, name));
+    if (!(await file.exists())) {
+      return apiJson(
+        { error: "That download is not on this relay server.", code: "not_found" },
+        404,
+      );
+    }
+    const extension = extname(name).toLowerCase();
+    return new Response(file, {
+      headers: {
+        ...SECURITY_HEADERS,
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Expose-Headers": "Content-Disposition, Content-Length",
+        "Content-Type":
+          DOWNLOAD_CONTENT_TYPES[extension] ?? "application/octet-stream",
+        "Content-Disposition": `attachment; filename="${name}"`,
+        "Content-Length": String(file.size),
+        "Cache-Control": "no-store",
+      },
+    });
   }
 
   return apiJson({ error: "Not found.", code: "not_found" }, 404);

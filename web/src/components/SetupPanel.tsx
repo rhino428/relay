@@ -19,8 +19,9 @@ export function SetupPanel() {
             <div className="step__content">
               <h4 className="step__title">Open the Relay-Host folder on the host PC</h4>
               <p className="step__text">
-                Extract Relay-Share.zip, then open the Relay-Host folder. It
-                contains Start-Host.bat, Relay Agent, and the server address.
+                Open Downloads on this page and get Relay-Share.zip. Extract
+                it, then open the Relay-Host folder. It contains Start-Host.bat,
+                Relay Agent, and the server address.
               </p>
             </div>
           </li>

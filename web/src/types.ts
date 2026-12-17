@@ -51,4 +51,9 @@ export type IceServer = {
   credential?: string;
 };
 
+export type DownloadFile = {
+  name: string;
+  size: number;
+};
+
 export type SignalListener = (from: string, data: SignalData) => void;

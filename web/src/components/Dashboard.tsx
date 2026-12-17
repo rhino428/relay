@@ -1,4 +1,5 @@
 import {
+  Download,
   Lock,
   MonitorPlay,
   MousePointer2,
@@ -14,6 +15,7 @@ import type { Device, ThemeId, UserInfo } from "../types";
 import { AccessCodesPanel } from "./AccessCodesPanel";
 import { Brand } from "./Brand";
 import { DeviceCard } from "./DeviceCard";
+import { DownloadsPanel } from "./DownloadsPanel";
 import { ModeTabs } from "./ModeTabs";
 import { PairingPanel } from "./PairingPanel";
 import { SetupPanel } from "./SetupPanel";
@@ -97,6 +99,14 @@ export function Dashboard({
           ) : isOwner ? (
             <span className="user-pill">Owner</span>
           ) : null}
+          <a
+            className="btn btn--ghost btn--sm topbar__downloads"
+            href="#downloads"
+            aria-label="Downloads"
+          >
+            <Download size={14} />
+            <span>Downloads</span>
+          </a>
           <button
             type="button"
             className="btn btn--ghost btn--sm topbar__lock"
@@ -145,6 +155,8 @@ export function Dashboard({
             </div>
           </div>
         </section>
+
+        <DownloadsPanel accessKey={accessKey} />
 
         <section
           id="computers"

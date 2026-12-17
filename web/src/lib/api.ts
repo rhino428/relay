@@ -1,5 +1,5 @@
 import { relayApiUrl } from "./relay";
-import type { Device, ThemeId, UserInfo } from "../types";
+import type { Device, DownloadFile, ThemeId, UserInfo } from "../types";
 
 type ApiOptions = {
   method?: "GET" | "POST" | "PUT";
@@ -85,4 +85,31 @@ export function setUserAccessCode(
     key,
     body: { accessCode },
   });
+}
+
+export function listDownloads(key: string): Promise<{ files: DownloadFile[] }> {
+  return apiRequest("/api/downloads", { key });
+}
+
+export async function downloadFile(key: string, name: string): Promise<Blob> {
+  let response: Response;
+  try {
+    response = await fetch(
+      `${relayApiUrl()}/api/downloads/${encodeURIComponent(name)}`,
+      { headers: { Authorization: `Bearer ${key}` } },
+    );
+  } catch {
+    throw new Error("Cannot reach the relay server. Check your connection.");
+  }
+  if (!response.ok) {
+    let message = "The relay refused that download.";
+    try {
+      const data = (await response.json()) as { error?: unknown };
+      if (typeof data.error === "string") message = data.error;
+    } catch {
+      // The error response was not JSON.
+    }
+    throw new Error(message);
+  }
+  return response.blob();
 }
