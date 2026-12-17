@@ -1,0 +1,77 @@
+name: Build iPhone app (IPA)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/ios.yml"
+      - "capacitor.config.json"
+      - "package.json"
+      - "scripts/make-icons.ts"
+      - "web/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-ipa
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install packages
+        run: bun install
+
+      - name: Build web app
+        run: bun run build
+        env:
+          VITE_BASE: /
+          # Public WSS relay address. Update this when the tunnel changes.
+          VITE_RELAY_URL: https://boots-guests-milton-graduated.trycloudflare.com
+
+      - name: Create iOS project
+        run: bun x cap add ios
+
+      - name: Use Relay app icon
+        run: |
+          sips -z 1024 1024 web/public/icons/icon-512.png \
+            --out ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png
+
+      - name: Install CocoaPods
+        run: |
+          cd ios/App
+          pod install
+
+      - name: Build unsigned app
+        run: |
+          xcodebuild \
+            -workspace ios/App/App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/App.app Payload/
+          zip -qry Relay-unsigned.ipa Payload
+
+      - name: Publish IPA release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete ios-latest --yes --cleanup-tag || true
+          gh release create ios-latest Relay-unsigned.ipa \
+            --title "Relay for iPhone (unsigned IPA)" \
+            --notes "Unsigned iPhone app package. Sign and install it on Windows with Sideloadly or AltStore using your Apple ID."
