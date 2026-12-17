@@ -2,7 +2,7 @@
   "name": "Relay — Your PC, within reach",
   "short_name": "Relay",
   "description": "Private remote desktop for your PC.",
-  "start_url": "./",
+  "start_url": "./?app=touch7",
   "scope": "./",
   "display": "standalone",
   "orientation": "any",
