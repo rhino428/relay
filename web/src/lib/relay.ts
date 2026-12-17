@@ -8,10 +8,22 @@ const configuredNtfy = (
   (import.meta.env.VITE_NTFY_URL as string | undefined) ?? "https://ntfy.envs.net"
 ).trim();
 
-export const isNtfyRelay =
+export type RelayMode = "normal" | "chromebook";
+
+const buildRelayMode: RelayMode =
   ((import.meta.env.VITE_RELAY_MODE as string | undefined) ?? "")
     .trim()
-    .toLowerCase() === "ntfy";
+    .toLowerCase() === "ntfy"
+    ? "chromebook"
+    : "normal";
+
+export function defaultRelayMode(): RelayMode {
+  return buildRelayMode;
+}
+
+export function isNtfyMode(mode: RelayMode): boolean {
+  return mode === "chromebook";
+}
 
 function withScheme(value: string): string {
   if (value.includes("://")) return value;
@@ -30,18 +42,21 @@ export const ntfyWsBase = ntfyHttp.replace(/^http/i, (scheme) =>
   scheme.toLowerCase() === "https" ? "wss" : "ws",
 );
 
-export function relayHttpUrl(): string {
-  if (isNtfyRelay) return ntfyHttpBase;
+export function relayHttpUrl(mode: RelayMode = buildRelayMode): string {
+  if (isNtfyMode(mode)) return ntfyHttpBase;
   return rawConfiguredRelay
     ? withScheme(rawConfiguredRelay).replace(/\/+$/, "")
     : "http://localhost:8787";
 }
 
-export function relayAgentExtraArgs(): string {
-  return isNtfyRelay ? " --transport ntfy" : "";
+export function relayAgentExtraArgs(mode: RelayMode = buildRelayMode): string {
+  return isNtfyMode(mode) ? " --transport ntfy" : "";
 }
 
-export function relayWebSocketUrl(key: string): string {
+export function relayWebSocketUrl(
+  key: string,
+  mode: RelayMode = buildRelayMode,
+): string {
   const url = rawConfiguredRelay
     ? new URL(withScheme(rawConfiguredRelay), window.location.href)
     : new URL("/ws", window.location.href);

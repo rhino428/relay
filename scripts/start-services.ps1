@@ -55,6 +55,7 @@ function Test-Relay {
 $relay = $null
 $tunnel = $null
 $agent = $null
+$ntfyAgent = $null
 
 while ($true) {
   if ((-not $relay -or $relay.HasExited) -and -not (Test-Relay)) {
@@ -94,9 +95,16 @@ while ($true) {
 
   if (-not $agent -or $agent.HasExited) {
     $agent = Start-Service-Process -File $Python `
+      -Arguments @("agent/agent.py", "--server", $RelayUrl) `
+      -OutLog (Join-Path $LogDir "agent-ws.out.log") `
+      -ErrLog (Join-Path $LogDir "agent-ws.err.log")
+  }
+
+  if (-not $ntfyAgent -or $ntfyAgent.HasExited) {
+    $ntfyAgent = Start-Service-Process -File $Python `
       -Arguments @("agent/agent.py", "--server", $NtfyUrl, "--transport", "ntfy") `
-      -OutLog (Join-Path $LogDir "agent.out.log") `
-      -ErrLog (Join-Path $LogDir "agent.err.log")
+      -OutLog (Join-Path $LogDir "agent-ntfy.out.log") `
+      -ErrLog (Join-Path $LogDir "agent-ntfy.err.log")
   }
 
   Start-Sleep -Seconds 2

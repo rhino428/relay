@@ -2,10 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ntfyHttpBase,
   ntfyWsBase,
-  isNtfyRelay,
+  isNtfyMode,
   relayHttpUrl,
   relayWebSocketUrl,
 } from "../lib/relay";
+import type { RelayMode } from "../lib/relay";
 import {
   decodeNtfyEnvelope,
   deriveNtfyTopic,
@@ -33,11 +34,11 @@ type ServerMessage = {
   reason?: string;
 };
 
-async function relayServerHealthy(): Promise<boolean> {
+async function relayServerHealthy(mode: RelayMode): Promise<boolean> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 2500);
   try {
-    const response = await fetch(`${relayHttpUrl()}/api/health`, {
+    const response = await fetch(`${relayHttpUrl(mode)}/api/health`, {
       mode: "cors",
       signal: controller.signal,
     });
@@ -56,7 +57,7 @@ function makeClientId(): string {
   return `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-export function useRelaySocket(key: string | null) {
+export function useRelaySocket(key: string | null, mode: RelayMode) {
   const [status, setStatus] = useState<ConnectionStatus>(key ? "connecting" : "idle");
   const [devices, setDevices] = useState<Device[]>([]);
   const [iceServers, setIceServers] = useState<IceServer[]>([]);
@@ -76,7 +77,9 @@ export function useRelaySocket(key: string | null) {
       return;
     }
 
-    if (isNtfyRelay) {
+    const ntfyMode = isNtfyMode(mode);
+
+    if (ntfyMode) {
       let stopped = false;
       let retryTimer: number | undefined;
       let activeSocket: WebSocket | null = null;
@@ -250,6 +253,7 @@ export function useRelaySocket(key: string | null) {
 
     setStatus("connecting");
     setDevices([]);
+    setIceServers([]);
 
     const scheduleRetry = () => {
       setStatus("offline");
@@ -263,7 +267,7 @@ export function useRelaySocket(key: string | null) {
       closedByAuth = false;
       welcomed = false;
 
-      const socket = new WebSocket(relayWebSocketUrl(key));
+      const socket = new WebSocket(relayWebSocketUrl(key, mode));
       activeSocket = socket;
       wsRef.current = socket;
 
@@ -334,7 +338,7 @@ export function useRelaySocket(key: string | null) {
         // refused. Keep the saved key so the user can edit it and try again.
         if (!welcomed && failures >= 1 && event.code !== 1000) {
           void (async () => {
-            const healthy = await relayServerHealthy();
+            const healthy = await relayServerHealthy(mode);
             if (stopped || wsRef.current !== null) return;
             if (healthy) {
               setStatus("rejected");
@@ -371,7 +375,7 @@ export function useRelaySocket(key: string | null) {
       }
       if (wsRef.current === activeSocket) wsRef.current = null;
     };
-  }, [key, generation]);
+  }, [key, generation, mode]);
 
   const subscribe = useCallback((listener: SignalListener) => {
     listenersRef.current.add(listener);
@@ -382,7 +386,7 @@ export function useRelaySocket(key: string | null) {
 
   const sendSignal = useCallback((target: string, data: SignalData) => {
     const socket = wsRef.current;
-    if (isNtfyRelay) {
+    if (isNtfyMode(mode)) {
       const topic = ntfyTopicRef.current;
       if (!socket || socket.readyState !== WebSocket.OPEN || !topic) return false;
       const envelope: RelayEnvelope = {
@@ -407,7 +411,7 @@ export function useRelaySocket(key: string | null) {
     } catch {
       return false;
     }
-  }, []);
+  }, [mode]);
 
   const reconnect = useCallback(() => {
     setGeneration((value) => value + 1);

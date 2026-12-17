@@ -123,8 +123,8 @@ export function Session({
     height: number;
   } | null>(null);
 
-  const [fpsMode, setFpsMode] = useState(30);
-  const fpsModeRef = useRef(30);
+  const [fpsMode, setFpsMode] = useState(60);
+  const fpsModeRef = useRef(60);
 
   const [mouseMode, setMouseMode] = useState<MouseMode>("desktop");
   const mouseModeRef = useRef<MouseMode>("desktop");
@@ -370,6 +370,22 @@ export function Session({
       if (disposed) return;
       const video = videoRef.current;
       if (!video) return;
+      // Ask the browser to keep only a small playout buffer. This removes
+      // extra frames of delay on direct links and on the free relay.
+      const receiver = event.receiver as RTCRtpReceiver & {
+        jitterBufferTarget?: number;
+        playoutDelayHint?: number;
+      };
+      try {
+        receiver.jitterBufferTarget = 0;
+      } catch {
+        // Older browsers do not support this control.
+      }
+      try {
+        receiver.playoutDelayHint = 0;
+      } catch {
+        // Older browsers do not support this control.
+      }
       const stream = event.streams[0] ?? new MediaStream([event.track]);
       video.srcObject = stream;
       void video.play().catch(() => {

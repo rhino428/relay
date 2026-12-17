@@ -2,13 +2,12 @@ import { Lock, MonitorPlay, MousePointer2, Plus, ShieldCheck, X } from "lucide-r
 import { useState } from "react";
 import { padCount } from "../lib/format";
 import { relayAgentExtraArgs, relayHttpUrl } from "../lib/relay";
+import type { RelayMode } from "../lib/relay";
 import type { Device } from "../types";
 import { Brand } from "./Brand";
 import { DeviceCard } from "./DeviceCard";
+import { ModeTabs } from "./ModeTabs";
 import { SetupPanel } from "./SetupPanel";
-
-const AGENT_SERVER_URL = relayHttpUrl();
-const AGENT_EXTRA_ARGS = relayAgentExtraArgs();
 
 const FEATURES = [
   {
@@ -33,13 +32,23 @@ const FEATURES = [
 
 type DashboardProps = {
   devices: Device[];
+  mode: RelayMode;
+  onModeChange: (mode: RelayMode) => void;
   onConnect: (device: Device) => void;
   onLock: () => void;
 };
 
-export function Dashboard({ devices, onConnect, onLock }: DashboardProps) {
+export function Dashboard({
+  devices,
+  mode,
+  onModeChange,
+  onConnect,
+  onLock,
+}: DashboardProps) {
   const [setupOpen, setSetupOpen] = useState(false);
   const hasDevices = devices.length > 0;
+  const agentServerUrl = relayHttpUrl(mode);
+  const agentExtraArgs = relayAgentExtraArgs(mode);
   const setupVisible = !hasDevices || setupOpen;
   const onlineCount = devices.filter((device) => device.online).length;
 
@@ -50,10 +59,8 @@ export function Dashboard({ devices, onConnect, onLock }: DashboardProps) {
       <header className="topbar">
         <div className="topbar__left">
           <Brand />
-          <nav className="topbar__nav" aria-label="Main">
-            <a className="topbar__link is-active" href="#computers">
-              Computers
-            </a>
+          <nav className="topbar__nav" aria-label="Connection mode">
+            <ModeTabs mode={mode} onChange={onModeChange} />
           </nav>
         </div>
         <div className="topbar__right">
@@ -156,7 +163,7 @@ export function Dashboard({ devices, onConnect, onLock }: DashboardProps) {
           ) : null}
 
           {setupVisible ? (
-            <SetupPanel serverUrl={AGENT_SERVER_URL} extraArgs={AGENT_EXTRA_ARGS} />
+            <SetupPanel serverUrl={agentServerUrl} extraArgs={agentExtraArgs} />
           ) : null}
         </section>
 

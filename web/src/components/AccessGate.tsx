@@ -13,13 +13,17 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import type { FormEvent } from "react";
+import type { RelayMode } from "../lib/relay";
 import type { ConnectionStatus } from "../types";
 import { Brand } from "./Brand";
+import { ModeTabs } from "./ModeTabs";
 
 type AccessGateProps = {
   initialKey: string;
   status: ConnectionStatus;
   notice: string | null;
+  mode: RelayMode;
+  onModeChange: (mode: RelayMode) => void;
   onSubmit: (key: string) => void;
   onClearNotice: () => void;
 };
@@ -28,6 +32,8 @@ export function AccessGate({
   initialKey,
   status,
   notice,
+  mode,
+  onModeChange,
   onSubmit,
   onClearNotice,
 }: AccessGateProps) {
@@ -103,6 +109,11 @@ export function AccessGate({
 
         <section className="gate__panel">
           <form className="access-card" onSubmit={handleSubmit}>
+            <ModeTabs
+              mode={mode}
+              onChange={onModeChange}
+              className="access-card__modes"
+            />
             <div className="access-card__top">
               <span className="mono-label">Access key</span>
               <span className="access-card__lock">

@@ -117,12 +117,24 @@ python agent.py --server https://relay.example.com
 Press **Connect** on your PC's card. The session view opens when the video and
 input channel are ready.
 
+### Two tabs: Normal and Chromebook
+
+The website has two connection tabs at the top:
+
+- **Normal** — uses your relay server with direct WebRTC. This is the fastest
+  path, with the lowest ping. Use it at home or on open Wi-Fi.
+- **Chromebook** — uses the free ntfy signaling service and a free TURN relay.
+  Use it on school Wi-Fi and strict networks that block other servers.
+
+The page remembers the last tab. You can also link directly to a tab with
+`?mode=normal` or `?mode=chromebook`.
+
 - **Desktop mode** — the pointer moves to where you point, with clicks, right
   clicks, dragging and scrolling.
 - **Game mode** — click the screen to lock the pointer. Mouse movement is sent
   as relative motion, which suits first-person games. Press `Esc` to release
   the pointer.
-- **FPS** — cap the stream at 60, 30 or 20 frames per second.
+- **FPS** — cap the stream at 60 (default), 30 or 20 frames per second.
 - **Fullscreen** — fill the screen. The toolbar stays available.
 - **Leave** — closes the session and releases every held key and button.
 
@@ -138,7 +150,7 @@ python agent.py --help
 --key KEY        Access key. Default: RELAY_ACCESS_KEY, otherwise asks.
 --name NAME      Name shown on the website. Default: hostname.
 --monitor N      Monitor to share, 1 = primary. Default: 1.
---fps N          Starting frame rate, 5-60. Default: 30.
+--fps N          Starting frame rate, 5-60. Default: 60.
 --width N        Maximum stream width, 0 = native. Default: 1920.
 --height N       Maximum stream height, 0 = native. Default: 1080.
 ```
@@ -147,7 +159,9 @@ Environment variables: `RELAY_SERVER`, `RELAY_ACCESS_KEY`, `RELAY_DEVICE_NAME`,
 `RELAY_MONITOR`, `RELAY_FPS`, `RELAY_MAX_WIDTH`, `RELAY_MAX_HEIGHT`.
 
 The agent saves its device ID in `~/.relay/device_id` so your PC keeps the same
-identity between runs.
+identity between runs. On Windows it uses Desktop Duplication (`dxcam`) for
+fast capture, and a fast VP8 encoder preset, so 60 FPS streams use less CPU and
+have lower delay. Other systems fall back to the normal screen capture path.
 
 ## Server settings
 

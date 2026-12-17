@@ -821,6 +821,54 @@ a {
   align-items: center;
 }
 
+.mode-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.mode-tab {
+  appearance: none;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: #a5a6a4;
+  padding: 7px 14px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 560;
+  line-height: 1.15;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    color 0.18s ease,
+    background 0.18s ease;
+}
+
+.mode-tab:hover {
+  color: var(--text);
+}
+
+.mode-tab.is-active {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.mode-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.access-card__modes {
+  display: flex;
+  width: fit-content;
+  margin-bottom: 18px;
+}
+
 .topbar__link {
   position: relative;
   padding: 8px 2px;
@@ -2447,10 +2495,23 @@ a {
 
   .topbar {
     padding: 18px 20px;
+    flex-wrap: wrap;
+    row-gap: 12px;
   }
 
   .topbar__left {
-    gap: 20px;
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+
+  .mode-tabs {
+    padding: 3px;
+    gap: 2px;
+  }
+
+  .mode-tab {
+    padding: 6px 10px;
+    font-size: 12px;
   }
 
   .topbar__lock {

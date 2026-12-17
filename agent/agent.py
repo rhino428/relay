@@ -26,10 +26,12 @@ import threading
 import time
 import urllib.request
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import quote, urlparse
 
+import aiortc.codecs as _aiortc_codecs
 import av
 import mss
 from aiortc import (
@@ -39,12 +41,24 @@ from aiortc import (
     RTCSessionDescription,
     VideoStreamTrack,
 )
+from aiortc.codecs.vpx import Vp8Encoder as _BaseVp8Encoder
 from aiortc.mediastreams import (
     VIDEO_CLOCK_RATE,
     VIDEO_TIME_BASE,
     MediaStreamError,
+    convert_timebase,
 )
 from PIL import Image
+
+try:  # fast pixel conversion for the screen capture path
+    import numpy as _np
+except Exception:  # pragma: no cover - optional dependency
+    _np = None
+
+try:  # Windows Desktop Duplication capture (much faster than GDI)
+    import dxcam as _dxcam
+except Exception:  # pragma: no cover - non-Windows or optional dependency
+    _dxcam = None
 from pynput.keyboard import Controller as KeyboardController
 from pynput.keyboard import KeyCode
 from pynput.mouse import Button
@@ -434,6 +448,84 @@ def _editable_focus() -> bool:
 
 
 
+class LowLatencyVp8Encoder(_BaseVp8Encoder):
+    """Realtime VP8 encoder tuned for low delay and high frame rate."""
+
+    MIN_BITRATE = 150_000
+    MAX_BITRATE = 4_000_000
+    DEFAULT_BITRATE = 1_500_000
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.target_bitrate = self.DEFAULT_BITRATE
+
+    @property
+    def target_bitrate(self) -> int:
+        return getattr(self, "_Vp8Encoder__target_bitrate", self.DEFAULT_BITRATE)
+
+    @target_bitrate.setter
+    def target_bitrate(self, bitrate: int) -> None:
+        self._Vp8Encoder__target_bitrate = max(
+            self.MIN_BITRATE, min(int(bitrate), self.MAX_BITRATE)
+        )
+
+    def encode(
+        self, frame: Any, force_keyframe: bool = False
+    ) -> tuple[list[bytes], int]:
+        if frame.format.name != "yuv420p":
+            frame = frame.reformat(format="yuv420p")
+
+        if self.codec and (
+            frame.width != self.codec.width
+            or frame.height != self.codec.height
+            or abs(self.target_bitrate - self.codec.bit_rate) / self.codec.bit_rate
+            > 0.1
+        ):
+            self.codec = None
+
+        if force_keyframe:
+            frame.pict_type = av.video.frame.PictureType.I
+
+        if self.codec is None:
+            codec = av.CodecContext.create("libvpx", "w")
+            codec.width = frame.width
+            codec.height = frame.height
+            codec.bit_rate = self.target_bitrate
+            codec.pix_fmt = "yuv420p"
+            codec.gop_size = 3000
+            codec.qmin = 2
+            codec.qmax = 56
+            codec.options = {
+                "bufsize": str(self.target_bitrate),
+                # Faster realtime preset: about 3x faster than aiortc's default.
+                "cpu-used": "4",
+                "deadline": "realtime",
+                "lag-in-frames": "0",
+                "minrate": str(self.target_bitrate),
+                "maxrate": str(self.target_bitrate),
+                "noise-sensitivity": "4",
+                "overshoot-pct": "15",
+                "partitions": "0",
+                "static-thresh": "1",
+                "undershoot-pct": "100",
+            }
+            codec.thread_count = max(1, min(3, os.cpu_count() or 2))
+            self.codec = codec
+
+        data_to_send = b""
+        for package in self.codec.encode(frame):
+            data_to_send += bytes(package)
+
+        payloads = self._packetize(data_to_send, self.picture_id)
+        timestamp = convert_timebase(frame.pts, frame.time_base, VIDEO_TIME_BASE)
+        self.picture_id = (self.picture_id + 1) % (1 << 15)
+        return payloads, timestamp
+
+
+# aiortc looks up Vp8Encoder by name when it creates a video sender.
+_aiortc_codecs.Vp8Encoder = LowLatencyVp8Encoder
+
+
 class ScreenTrack(VideoStreamTrack):
     kind = "video"
 
@@ -445,12 +537,9 @@ class ScreenTrack(VideoStreamTrack):
         max_height: int,
     ) -> None:
         super().__init__()
-        self._sct = mss.mss()
-        try:
-            self._region = pick_monitor(self._sct, monitor_index)
-        except Exception:
-            self._sct.close()
-            raise
+        with mss.mss() as probe:
+            self._region = pick_monitor(probe, monitor_index)
+        self._monitor_index = monitor_index if monitor_index > 0 else 1
         self._fps = max(MIN_FPS, min(MAX_FPS, fps))
         self._target_size = fit_size(
             self._region["width"],
@@ -459,6 +548,16 @@ class ScreenTrack(VideoStreamTrack):
             max_height,
         )
         self.frames_sent = 0
+        self._executor = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="relay-capture"
+        )
+        self._capture_ready = False
+        self._cam: Any = None
+        self._sct: Any = None
+        self._last_array: Any = None
+        self._start_time: Optional[float] = None
+        self._next_deadline = 0.0
+        self._last_timestamp = 0
 
     @property
     def region(self) -> dict[str, int]:
@@ -475,45 +574,135 @@ class ScreenTrack(VideoStreamTrack):
     def apply_fps(self, fps: int) -> None:
         self._fps = max(MIN_FPS, min(MAX_FPS, int(fps)))
 
+    def _init_capture(self) -> None:
+        self._capture_ready = True
+        if _dxcam is not None and sys.platform == "win32":
+            try:
+                cam = _dxcam.create(
+                    output_idx=max(0, self._monitor_index - 1),
+                    output_color="BGRA",
+                )
+                if cam is not None:
+                    self._cam = cam
+                    return
+            except Exception:
+                self._cam = None
+        try:
+            self._sct = mss.mss()
+        except Exception:
+            self._sct = None
+
+    def _capture_frame(self) -> av.VideoFrame:
+        """Capture and convert on a worker thread so the event loop stays free."""
+        if not self._capture_ready:
+            self._init_capture()
+
+        array = None
+        if self._cam is not None:
+            try:
+                current = self._cam.grab(copy=False, new_frame_only=False)
+                if current is not None:
+                    self._last_array = current
+                array = self._last_array
+            except Exception:
+                try:
+                    self._cam.release()
+                except Exception:
+                    pass
+                self._cam = None
+                array = None
+
+        if array is None:
+            if self._sct is None:
+                try:
+                    self._sct = mss.mss()
+                except Exception:
+                    self._sct = None
+            if self._sct is not None:
+                raw = self._sct.grab(self._region)
+                if _np is not None:
+                    array = _np.frombuffer(raw.bgra, dtype=_np.uint8).reshape(
+                        raw.size[1], raw.size[0], 4
+                    )
+                else:
+                    image = Image.frombytes(
+                        "RGB", raw.size, raw.bgra, "raw", "BGRX"
+                    )
+                    if image.size != self._target_size:
+                        image = image.resize(
+                            self._target_size, Image.Resampling.BILINEAR
+                        )
+                    return av.VideoFrame.from_image(image)
+
+        if array is None:
+            raise MediaStreamError
+
+        frame = av.VideoFrame.from_ndarray(array, format="bgra")
+        if (frame.width, frame.height) != self._target_size:
+            return frame.reformat(
+                width=self._target_size[0],
+                height=self._target_size[1],
+                format="yuv420p",
+            )
+        return frame.reformat(format="yuv420p")
+
     async def next_timestamp(self) -> tuple[int, Any]:
-        """Pace frames at the current cap (aiortc's default timer is fixed)."""
+        """Pace frames in real time and skip missed slots instead of bursting."""
         if self.readyState != "live":
             raise MediaStreamError
-        if hasattr(self, "_timestamp"):
-            self._timestamp += int(VIDEO_CLOCK_RATE / self._fps)
-            wait = (
-                self._start + (self._timestamp / VIDEO_CLOCK_RATE) - time.monotonic()
-            )
-            if wait > 0:
-                await asyncio.sleep(wait)
+        now = time.monotonic()
+        if self._start_time is None:
+            self._start_time = now
+            self._next_deadline = now
         else:
-            self._start = time.monotonic()
-            self._timestamp = 0
-        return self._timestamp, VIDEO_TIME_BASE
+            self._next_deadline += 1.0 / max(1, self._fps)
+            if self._next_deadline < now:
+                self._next_deadline = now
+        wait = self._next_deadline - now
+        if wait > 0:
+            await asyncio.sleep(wait)
+        stamp = time.monotonic()
+        timestamp = int((stamp - self._start_time) * VIDEO_CLOCK_RATE)
+        if timestamp <= self._last_timestamp:
+            timestamp = self._last_timestamp + 1
+        self._last_timestamp = timestamp
+        return timestamp, VIDEO_TIME_BASE
 
     async def recv(self) -> av.VideoFrame:
         if self.readyState != "live":
             raise MediaStreamError
 
         pts, time_base = await self.next_timestamp()
-
-        raw = self._sct.grab(self._region)
-        image = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
-        if image.size != self._target_size:
-            image = image.resize(self._target_size, Image.Resampling.BILINEAR)
-
-        frame = av.VideoFrame.from_image(image)
+        loop = asyncio.get_running_loop()
+        frame = await loop.run_in_executor(self._executor, self._capture_frame)
         frame.pts = pts
         frame.time_base = time_base
 
         self.frames_sent += 1
         return frame
 
+    def _release_capture(self) -> None:
+        cam, sct = self._cam, self._sct
+        self._cam = None
+        self._sct = None
+        if cam is not None:
+            try:
+                cam.release()
+            except Exception:
+                pass
+        if sct is not None:
+            try:
+                sct.close()
+            except Exception:
+                pass
+
     def stop(self) -> None:
         try:
-            self._sct.close()
+            future = self._executor.submit(self._release_capture)
+            future.result(timeout=1.0)
         except Exception:
             pass
+        self._executor.shutdown(wait=False)
         super().stop()
 
 
@@ -1785,8 +1974,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--fps",
         type=int,
-        default=int(os.environ.get("RELAY_FPS", "30")),
-        help="Starting frame rate, 5-60 (default: 30)",
+        default=int(os.environ.get("RELAY_FPS", "60")),
+        help="Starting frame rate, 5-60 (default: 60)",
     )
     parser.add_argument(
         "--width",

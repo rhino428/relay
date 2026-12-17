@@ -106,7 +106,7 @@ export function SetupPanel({ serverUrl, extraArgs = "" }: SetupPanelProps) {
           </div>
           <div>
             <span className="t-label">[relay]</span> Screen&nbsp;&nbsp; 2560x1440
-            -&gt; 1920x1080 @ 30 fps
+            -&gt; 1920x1080 @ 60 fps
           </div>
           <div>
             <span className="t-label">[relay]</span> Connected to relay. PC is
