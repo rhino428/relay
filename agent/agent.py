@@ -497,8 +497,8 @@ class LowLatencyVp8Encoder(_BaseVp8Encoder):
             codec.qmax = 56
             codec.options = {
                 "bufsize": str(self.target_bitrate),
-                # Faster realtime preset: about 3x faster than aiortc's default.
-                "cpu-used": "4",
+                # Faster realtime preset: tuned for 60 FPS on a 4-core PC.
+                "cpu-used": "6",
                 "deadline": "realtime",
                 "lag-in-frames": "0",
                 "minrate": str(self.target_bitrate),
@@ -509,7 +509,7 @@ class LowLatencyVp8Encoder(_BaseVp8Encoder):
                 "static-thresh": "1",
                 "undershoot-pct": "100",
             }
-            codec.thread_count = max(1, min(3, os.cpu_count() or 2))
+            codec.thread_count = max(2, min(4, os.cpu_count() or 2))
             self.codec = codec
 
         data_to_send = b""
@@ -558,6 +558,7 @@ class ScreenTrack(VideoStreamTrack):
         self._start_time: Optional[float] = None
         self._next_deadline = 0.0
         self._last_timestamp = 0
+        self._pending: Any = None
 
     @property
     def region(self) -> dict[str, int]:
@@ -672,12 +673,32 @@ class ScreenTrack(VideoStreamTrack):
         if self.readyState != "live":
             raise MediaStreamError
 
-        pts, time_base = await self.next_timestamp()
         loop = asyncio.get_running_loop()
-        frame = await loop.run_in_executor(self._executor, self._capture_frame)
+        if self._pending is None:
+            self._pending = asyncio.wrap_future(
+                self._executor.submit(self._capture_frame), loop=loop
+            )
+        pending = self._pending
+        try:
+            pts, time_base = await self.next_timestamp()
+            frame = await pending
+        except Exception:
+            self._pending = None
+            raise
+        self._pending = None
+
+        # Start the next capture before returning. It then runs in parallel
+        # with the VP8 encoder for this frame, which keeps the frame rate high.
+        if self.readyState == "live":
+            try:
+                self._pending = asyncio.wrap_future(
+                    self._executor.submit(self._capture_frame), loop=loop
+                )
+            except RuntimeError:
+                self._pending = None
+
         frame.pts = pts
         frame.time_base = time_base
-
         self.frames_sent += 1
         return frame
 

@@ -20,13 +20,29 @@ $Cloudflared = Join-Path $Root "tools\cloudflared.exe"
 $RelayUrl = "http://127.0.0.1:8787"
 $NtfyUrl = "https://ntfy.envs.net"
 
-# Read the access key from .env so it stays out of scripts and logs.
-$env:RELAY_ACCESS_KEY = ""
+# Read relay settings from .env so they stay out of scripts and logs.
+$RelayEnvNames = @(
+  "RELAY_ACCESS_KEY",
+  "RELAY_HOST",
+  "RELAY_PORT",
+  "RELAY_STUN_URL",
+  "RELAY_TURN_URL",
+  "RELAY_TURN_USERNAME",
+  "RELAY_TURN_CREDENTIAL"
+)
+foreach ($name in $RelayEnvNames) {
+  if (-not [Environment]::GetEnvironmentVariable($name)) {
+    Set-Item -Path "Env:$name" -Value ""
+  }
+}
 $envFile = Join-Path $Root ".env"
 if (Test-Path -LiteralPath $envFile) {
   foreach ($line in Get-Content -LiteralPath $envFile) {
-    if ($line -match '^\s*RELAY_ACCESS_KEY\s*=\s*(.+?)\s*$') {
-      $env:RELAY_ACCESS_KEY = $Matches[1].Trim().Trim('"').Trim("'")
+    if ($line -match '^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$') {
+      $name = $Matches[1]
+      if ($RelayEnvNames -contains $name) {
+        Set-Item -Path "Env:$name" -Value ($Matches[2].Trim().Trim('"').Trim("'"))
+      }
     }
   }
 }

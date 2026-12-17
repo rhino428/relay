@@ -267,7 +267,7 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
       closedByAuth = false;
       welcomed = false;
 
-      const socket = new WebSocket(relayWebSocketUrl(key, mode));
+      const socket = new WebSocket(relayWebSocketUrl(key));
       activeSocket = socket;
       wsRef.current = socket;
 

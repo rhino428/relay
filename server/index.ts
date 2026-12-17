@@ -9,7 +9,7 @@ import {
   type User,
 } from "./accounts";
 
-const PORT = Number(process.env.PORT ?? process.env.RELAY_PORT ?? 8787);
+const PORT = Number(process.env.RELAY_PORT ?? process.env.PORT ?? 8787);
 const HOST =
   process.env.RELAY_HOST ?? (process.env.PORT ? "0.0.0.0" : "127.0.0.1");
 const DIST_DIR = resolve(import.meta.dir, "../dist");
@@ -39,15 +39,24 @@ function normalizeKey(value: unknown): string {
 
 try {
   const envPath = resolve(import.meta.dir, "../.env");
+  const wanted = new Set([
+    "RELAY_ACCESS_KEY",
+    "RELAY_HOST",
+    "RELAY_PORT",
+    "RELAY_STUN_URL",
+    "RELAY_TURN_URL",
+    "RELAY_TURN_USERNAME",
+    "RELAY_TURN_CREDENTIAL",
+  ]);
   for (const rawLine of readFileSync(envPath, "utf-8").split(/\r?\n/)) {
-    if (process.env.RELAY_ACCESS_KEY?.trim()) break;
     const line = rawLine.trim();
     if (!line || line.startsWith("#")) continue;
     const eq = line.indexOf("=");
     if (eq <= 0) continue;
-    if (line.slice(0, eq).trim() !== "RELAY_ACCESS_KEY") continue;
+    const name = line.slice(0, eq).trim();
+    if (!wanted.has(name)) continue;
     const value = line.slice(eq + 1).trim().replace(/^["']|["']$/g, "");
-    if (value) process.env.RELAY_ACCESS_KEY = value;
+    if (value) process.env[name] = value;
   }
 } catch {
   // Fall back to the environment if .env is unavailable.
