@@ -1,7 +1,7 @@
 import type { ServerWebSocket } from "bun";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { extname, resolve, sep } from "node:path";
+import { basename, dirname, extname, resolve, sep } from "node:path";
 import {
   AccountError,
   AccountsStore,
@@ -10,13 +10,48 @@ import {
   type User,
 } from "./accounts";
 
+// A compiled executable must use the folder it lives in, not Bun's virtual
+// bundle path. Source runs keep using the project root.
+const COMPILED = !/^bun(?:\.exe)?$/i.test(basename(process.execPath || ""));
+const APP_DIR = COMPILED
+  ? dirname(process.execPath)
+  : resolve(import.meta.dir, "..");
+
+// Load settings from the .env beside the executable (compiled build) or in the
+// project root (source run) before reading the constants below.
+try {
+  const envPath = resolve(APP_DIR, ".env");
+  const wanted = new Set([
+    "RELAY_ACCESS_KEY",
+    "RELAY_HOST",
+    "RELAY_PORT",
+    "RELAY_STUN_URL",
+    "RELAY_TURN_URL",
+    "RELAY_TURN_USERNAME",
+    "RELAY_TURN_CREDENTIAL",
+  ]);
+  for (const rawLine of readFileSync(envPath, "utf-8").split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const eq = line.indexOf("=");
+    if (eq <= 0) continue;
+    const name = line.slice(0, eq).trim();
+    if (!wanted.has(name)) continue;
+    const value = line.slice(eq + 1).trim().replace(/^["']|["']$/g, "");
+    if (value) process.env[name] = value;
+  }
+} catch {
+  // Fall back to the environment if .env is unavailable.
+}
+
 const PORT = Number(process.env.RELAY_PORT ?? process.env.PORT ?? 8787);
 const HOST =
   process.env.RELAY_HOST ?? (process.env.PORT ? "0.0.0.0" : "127.0.0.1");
-const DIST_DIR = resolve(import.meta.dir, "../dist");
+const DIST_DIR =
+  process.env.RELAY_DIST_DIR?.trim() || resolve(APP_DIR, "dist");
 const VERSION = "0.1.0";
 const DATA_DIR =
-  process.env.RELAY_DATA_DIR?.trim() || resolve(import.meta.dir, "../data");
+  process.env.RELAY_DATA_DIR?.trim() || resolve(APP_DIR, "data");
 const store = new AccountsStore(resolve(DATA_DIR, "relay.sqlite"));
 await store.ensureSeedUser({
   username: "theo",
@@ -41,31 +76,6 @@ function normalizeKey(value: unknown): string {
   return typeof value === "string"
     ? value.trim().toUpperCase().replace(/[^A-Z0-9]/g, "")
     : "";
-}
-
-try {
-  const envPath = resolve(import.meta.dir, "../.env");
-  const wanted = new Set([
-    "RELAY_ACCESS_KEY",
-    "RELAY_HOST",
-    "RELAY_PORT",
-    "RELAY_STUN_URL",
-    "RELAY_TURN_URL",
-    "RELAY_TURN_USERNAME",
-    "RELAY_TURN_CREDENTIAL",
-  ]);
-  for (const rawLine of readFileSync(envPath, "utf-8").split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("#")) continue;
-    const eq = line.indexOf("=");
-    if (eq <= 0) continue;
-    const name = line.slice(0, eq).trim();
-    if (!wanted.has(name)) continue;
-    const value = line.slice(eq + 1).trim().replace(/^["']|["']$/g, "");
-    if (value) process.env[name] = value;
-  }
-} catch {
-  // Fall back to the environment if .env is unavailable.
 }
 
 const configuredKey = process.env.RELAY_ACCESS_KEY?.trim() ?? "";
