@@ -453,5 +453,67 @@ class NtfyTransportTests(unittest.TestCase):
         self.assertEqual(agent.ws_mode, False)
 
 
+    def test_member_topics_start_listeners_and_receive_register(self) -> None:
+        agent, _published = make_dual_agent()
+        member_topic = ntfy_topic_for_key("member-key")
+
+        async def scenario() -> None:
+            started: list[str] = []
+            cancelled: list[str] = []
+
+            async def fake_member_loop(topic: str) -> None:
+                started.append(topic)
+                try:
+                    await asyncio.sleep(30)
+                except asyncio.CancelledError:
+                    cancelled.append(topic)
+                    raise
+
+            agent._run_ntfy_member_loop = fake_member_loop
+            await agent.handle_message(
+                json.dumps(
+                    {
+                        "type": "ntfyTopics",
+                        "topics": [member_topic, agent.ntfy_topic],
+                    }
+                )
+            )
+            await asyncio.sleep(0)
+            self.assertEqual(started, [member_topic])
+            self.assertIn(member_topic, agent._ntfy_member_tasks)
+            self.assertNotIn(agent.ntfy_topic, agent._ntfy_member_tasks)
+
+            calls: list[tuple[str, str]] = []
+            agent._publish_ntfy_topic = (
+                lambda encoded, topic=None: calls.append(
+                    (topic or agent.ntfy_topic, encoded)
+                )
+            )
+            agent._ntfy_member_ws[member_topic] = object()
+            await agent._send_ntfy_payload(
+                {"type": "register", "device": agent.device}
+            )
+            self.assertIn(member_topic, {topic for topic, _ in calls})
+
+            hello = {
+                "event": "message",
+                "message": encode_ntfy_envelope(
+                    {"v": 1, "k": "hello", "from": "browser-member"}
+                ),
+            }
+            calls.clear()
+            await agent.handle_ntfy_event(json.dumps(hello), topic=member_topic)
+            self.assertEqual({topic for topic, _ in calls}, {member_topic})
+
+            await agent.handle_message(
+                json.dumps({"type": "ntfyTopics", "topics": []})
+            )
+            await asyncio.sleep(0)
+            self.assertNotIn(member_topic, agent._ntfy_member_tasks)
+            self.assertIn(member_topic, cancelled)
+
+        asyncio.run(scenario())
+
+
 if __name__ == "__main__":
     unittest.main()

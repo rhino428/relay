@@ -202,6 +202,7 @@ type AgentEntry = {
   ws: ServerWebSocket<WSData>;
   device: Device;
   busy: boolean;
+  ntfyTopics?: string;
 };
 
 /* ------------------------------------------------------------------ */
@@ -333,6 +334,15 @@ function deviceNtfyTopic(deviceId: string): string | null {
   return hostCode ? ntfyTopicForPairingCode(hostCode) : null;
 }
 
+function ntfyTopicForAccessCode(code: string): string | null {
+  const normalized = normalizeKey(code);
+  if (!normalized) return null;
+  const digest = createHash("sha256")
+    .update(`relay-v1:${normalized}`)
+    .digest("hex");
+  return `relay-${digest.slice(0, 32)}`;
+}
+
 function addOnlineAgents(devices: Array<Record<string, unknown>>) {
   const byId = new Map<string, Record<string, unknown>>();
   for (const device of devices) {
@@ -379,6 +389,38 @@ function storedDevicesForAuth(auth: { master: boolean; user: User | null }) {
   const seesEveryHost =
     auth.master || Boolean(auth.user && userHasOwnerPermissions(auth.user));
   return seesEveryHost ? addOnlineAgents(devices) : devices;
+}
+
+// Hosts listen on the ntfy topics of the signed-in users who can access them.
+// This lets a Chromebook find a shared PC even when the relay API is blocked.
+function agentNtfyTopics(
+  ws: ServerWebSocket<WSData>,
+  deviceId: string,
+): string[] {
+  let authorized =
+    ws.data.authKind === "legacy" || ws.data.authKind === "device";
+  if (!authorized && ws.data.authKind === "user" && ws.data.userId) {
+    authorized = store.getDeviceAccess(ws.data.userId, deviceId) !== null;
+  }
+  if (!authorized) return [];
+  const topics = new Set<string>();
+  for (const code of store.listAccessCodesForDevice(deviceId)) {
+    const topic = ntfyTopicForAccessCode(code);
+    if (topic) topics.add(topic);
+  }
+  return Array.from(topics);
+}
+
+function syncAgentNtfyTopics(
+  entry: AgentEntry,
+  ws: ServerWebSocket<WSData>,
+  deviceId: string,
+): void {
+  const topics = agentNtfyTopics(ws, deviceId);
+  const signature = JSON.stringify(topics);
+  if (entry.ntfyTopics === signature) return;
+  entry.ntfyTopics = signature;
+  safeSend(ws, JSON.stringify({ type: "ntfyTopics", topics }));
 }
 
 function devicesForClient(ws: ServerWebSocket<WSData>): unknown[] {
@@ -693,6 +735,10 @@ function handleAgentMessage(ws: ServerWebSocket<WSData>, message: any): void {
       safeSend(ws, JSON.stringify({ type: "pairingCode", code: hostCode }));
     } catch {
       // Pairing stays unavailable until the device registers again.
+    }
+    const registered = agents.get(device.id);
+    if (registered && registered.ws === ws) {
+      syncAgentNtfyTopics(registered, ws, device.id);
     }
 
     broadcastDevices();
@@ -1372,7 +1418,10 @@ const server = Bun.serve<WSData>({
 const heartbeat = setInterval(() => {
   const payload = JSON.stringify({ type: "heartbeat" });
   for (const client of webClients.values()) safeSend(client, payload);
-  for (const agent of agents.values()) safeSend(agent.ws, payload);
+  for (const [deviceId, agent] of agents) {
+    syncAgentNtfyTopics(agent, agent.ws, deviceId);
+    safeSend(agent.ws, payload);
+  }
 }, 25_000);
 
 function shutdown(): void {

@@ -465,3 +465,41 @@ describe("host pairing codes", () => {
     }
   });
 });
+
+describe("Chromebook discovery topics", () => {
+  test("lists the access codes of users who can see a device", async () => {
+    const owner = await ownerId();
+    const ownerCode = store.getUser(owner)?.accessCode ?? "";
+    const bob = await store.createAccessUser({
+      displayName: "Bob",
+      accessCode: "bob12345",
+    });
+    const cara = await store.createAccessUser({
+      displayName: "Cara",
+      accessCode: "cara12345",
+    });
+    store.registerDevice({ deviceId: "pc-ntfy-123", info: { name: "PC" } });
+    expect(store.listAccessCodesForDevice("pc-ntfy-123")).toEqual([]);
+    expect(store.listAccessCodesForDevice("pc-missing-123")).toEqual([]);
+
+    const hostCode = store.ensureHostCode("pc-ntfy-123");
+    store.redeemHostCode(hostCode, bob.id);
+    expect(
+      new Set(store.listAccessCodesForDevice("pc-ntfy-123")),
+    ).toEqual(new Set([bob.accessCode, ownerCode]));
+
+    store.shareDevice(owner, "pc-ntfy-123", { userId: cara.id });
+    expect(
+      new Set(store.listAccessCodesForDevice("pc-ntfy-123")),
+    ).toEqual(new Set([bob.accessCode, cara.accessCode, ownerCode]));
+
+    store.revokeShare(owner, "pc-ntfy-123", cara.id);
+    expect(store.listAccessCodesForDevice("pc-ntfy-123")).not.toContain(
+      cara.accessCode,
+    );
+    store.setUserDisabled(owner, bob.id, true);
+    expect(store.listAccessCodesForDevice("pc-ntfy-123")).not.toContain(
+      bob.accessCode,
+    );
+  });
+});

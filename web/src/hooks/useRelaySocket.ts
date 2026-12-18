@@ -107,7 +107,7 @@ function readCachedDevices(key: string): Device[] {
         typeof device.id !== "string" ||
         typeof device.name !== "string" ||
         typeof device.ntfyTopic !== "string" ||
-        !device.ntfyTopic.startsWith("relay-d-")
+        !/^relay-(?:d-)?[0-9a-f]{32}$/.test(device.ntfyTopic)
       ) {
         continue;
       }
@@ -450,7 +450,13 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
           const rawTopic = device.ntfyTopic;
           if (typeof rawTopic !== "string" || !rawTopic) continue;
           nextDeviceTopics.set(id, rawTopic);
-          if (rawTopic !== ntfyTopicRef.current) desired.add(rawTopic);
+          // A device found on this user's own topic uses the main socket.
+          if (
+            rawTopic.startsWith("relay-d-") &&
+            rawTopic !== ntfyTopicRef.current
+          ) {
+            desired.add(rawTopic);
+          }
         }
         for (const pairTopic of pairTopics) {
           if (pairTopic && pairTopic !== ntfyTopicRef.current) {
@@ -597,7 +603,9 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
             (typeof candidate.ntfyTopic === "string" && candidate.ntfyTopic
               ? candidate.ntfyTopic
               : undefined) ||
-            pairTopic;
+            pairTopic ||
+            sourceTopic ||
+            undefined;
           const next = {
             ...(base ?? {}),
             ...(candidate as Device),
@@ -621,8 +629,11 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
             pending.resolve(next);
             return;
           }
-          if (pairedDevices.has(next.id)) {
-            pairedDevices.set(next.id, next);
+          const known = pairedDevices.get(next.id);
+          // Remember a PC found through ntfy so it stays in the list when offline.
+          pairedDevices.set(next.id, { ...next, online: false });
+          if (!known || known.ntfyTopic !== next.ntfyTopic) {
+            syncDeviceTopics();
           }
           publishDevices();
           return;

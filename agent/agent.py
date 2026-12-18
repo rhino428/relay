@@ -1785,6 +1785,8 @@ class RelayAgent:
         self.ntfy_ws: Any = None
         self.ntfy_device_ws: Any = None
         self._ntfy_device_task: Optional[asyncio.Task[Any]] = None
+        self._ntfy_member_ws: dict[str, Any] = {}
+        self._ntfy_member_tasks: dict[str, asyncio.Task[Any]] = {}
         self.active_transport: Optional[str] = None
         self._client_transports: dict[str, str] = {}
         self._client_topics: dict[str, str] = {}
@@ -1978,6 +1980,15 @@ class RelayAgent:
                 and getattr(self, "ntfy_device_ws", None) is not None
             ):
                 topics.append(device_topic)
+            member_sockets = getattr(self, "_ntfy_member_ws", None)
+            if isinstance(member_sockets, dict):
+                for member_topic, member_ws in list(member_sockets.items()):
+                    if (
+                        member_ws is not None
+                        and member_topic
+                        and member_topic not in topics
+                    ):
+                        topics.append(member_topic)
         lock = getattr(self, "_ntfy_publish_lock", None)
         if lock is None:
             lock = asyncio.Lock()
@@ -2097,6 +2108,46 @@ class RelayAgent:
         self._ntfy_device_task = loop.create_task(
             self._run_ntfy_topic_loop(new_topic, primary=False)
         )
+
+    def set_ntfy_member_topics(self, topics: Any) -> None:
+        """Listen on ntfy topics that signed-in members use for discovery."""
+        if not self._ntfy_enabled() or not isinstance(topics, list):
+            return
+        primary = str(getattr(self, "ntfy_topic", "") or "")
+        device_topic = str(getattr(self, "ntfy_device_topic", "") or "")
+        wanted = {
+            value.strip()
+            for value in topics
+            if isinstance(value, str)
+            and value.strip()
+            and value.strip() not in (primary, device_topic)
+        }
+        tasks = getattr(self, "_ntfy_member_tasks", None)
+        if not isinstance(tasks, dict):
+            tasks = {}
+            self._ntfy_member_tasks = tasks
+        sockets = getattr(self, "_ntfy_member_ws", None)
+        if not isinstance(sockets, dict):
+            sockets = {}
+            self._ntfy_member_ws = sockets
+        for topic in list(tasks.keys()):
+            if topic in wanted:
+                continue
+            task = tasks.pop(topic)
+            sockets.pop(topic, None)
+            if not task.done():
+                task.cancel()
+        if not wanted:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        for topic in sorted(wanted):
+            existing = tasks.get(topic)
+            if existing is not None and not existing.done():
+                continue
+            tasks[topic] = loop.create_task(self._run_ntfy_member_loop(topic))
 
     async def _send_pairing_code_request(self) -> None:
         if not self._ws_enabled():
@@ -2771,6 +2822,8 @@ class RelayAgent:
                     await self._send_ntfy_payload(
                         {"type": "register", "device": self.device}
                     )
+        elif kind == "ntfyTopics":
+            self.set_ntfy_member_topics(message.get("topics"))
         elif kind == "pairingCode":
             code = message.get("code")
             if isinstance(code, str):
@@ -2876,6 +2929,21 @@ class RelayAgent:
                     await device_task
                 except (asyncio.CancelledError, Exception):
                     pass
+            member_tasks = getattr(self, "_ntfy_member_tasks", None)
+            if isinstance(member_tasks, dict):
+                pending = list(member_tasks.values())
+                member_tasks.clear()
+                for task in pending:
+                    if not task.done():
+                        task.cancel()
+                for task in pending:
+                    try:
+                        await task
+                    except (asyncio.CancelledError, Exception):
+                        pass
+                member_sockets = getattr(self, "_ntfy_member_ws", None)
+                if isinstance(member_sockets, dict):
+                    member_sockets.clear()
             await self.close_peer(notify=False, release_presence=False)
 
     async def _ntfy_heartbeat_loop(self) -> None:
@@ -2945,6 +3013,43 @@ class RelayAgent:
 
     async def _run_ntfy_loop(self) -> int:
         return await self._run_ntfy_topic_loop(self.ntfy_topic, primary=True)
+
+    async def _run_ntfy_member_loop(self, topic: str) -> None:
+        backoff = 2.0
+        while True:
+            sockets = getattr(self, "_ntfy_member_ws", None)
+            ws: Any = None
+            try:
+                async with ws_connect(
+                    self.ntfy_ws_url_for(topic),
+                    max_size=4 * 1024 * 1024,
+                    ping_interval=20,
+                    ping_timeout=20,
+                    close_timeout=3,
+                ) as ws:
+                    tasks = getattr(self, "_ntfy_member_tasks", None)
+                    if (
+                        not isinstance(tasks, dict)
+                        or tasks.get(topic) is not asyncio.current_task()
+                    ):
+                        return
+                    if isinstance(sockets, dict):
+                        sockets[topic] = ws
+                    backoff = 2.0
+                    await self._send_ntfy_payload(
+                        {"type": "register", "device": self.device},
+                        only_topic=topic,
+                    )
+                    async for raw in ws:
+                        await self.handle_ntfy_event(raw, topic=topic)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 1.5, 12.0)
+            finally:
+                if isinstance(sockets, dict) and sockets.get(topic) is ws:
+                    sockets.pop(topic, None)
 
     async def _run_ntfy_topic_loop(self, topic: str, primary: bool) -> int:
         backoff = 2.0

@@ -142,8 +142,10 @@ In Chromebook mode, you can pair a shared PC that uses a different access code.
 After you enter its pairing code, the site uses a private channel tied to that
 pairing code. Pairing still needs the relay server to save the PC. If the relay
 server is blocked but ntfy is open, Chromebook mode can still find and connect
-PCs that use the same access code as the browser. A new pairing code (`N` on
-the host) closes old Chromebook links too.
+PCs that use the same access code as the browser, and PCs shared with that
+access code. A shared PC appears this way after its host has reached the relay
+server once to learn the user list. A new pairing code (`N` on the host) closes
+old Chromebook links too.
 
 ### Themes
 
@@ -329,8 +331,10 @@ screen capture failed. Check the agent terminal.
 
 **Chromebook mode cannot find the PC** — make sure the PC runs the new
 `Relay-Agent.exe` from the latest `Relay-Share.zip`, the PC and the website
-use the same access code, and the Chromebook can open `https://ntfy.envs.net`.
-Check that the agent window says `Chromebook relay online`.
+use the same access code or the PC is shared with your access code, and the
+Chromebook can open `https://ntfy.envs.net`. If the relay server is blocked,
+the PC must have reached it once after Relay Agent started. Check that the
+agent window says `Chromebook relay online`.
 
 **Connecting on a strict network fails** — add TURN settings above. STUN alone
 cannot connect some NAT combinations.

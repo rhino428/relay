@@ -1186,6 +1186,46 @@ export class AccountsStore {
     }));
   }
 
+  listAccessCodesForDevice(deviceId: string): string[] {
+    const device = this.getDeviceRow(deviceId);
+    if (!device) return [];
+    const visibleToOwners = Boolean(
+      device.owner_user_id ||
+        this.db
+          .query("SELECT 1 AS present FROM owner_devices WHERE device_id = ?")
+          .get(deviceId) ||
+        this.db
+          .query(
+            "SELECT 1 AS present FROM device_shares WHERE device_id = ? AND revoked_at IS NULL",
+          )
+          .get(deviceId),
+    );
+    const rows = this.db
+      .query("SELECT * FROM users ORDER BY created_at ASC")
+      .all() as UserRow[];
+    const codes: string[] = [];
+    for (const row of rows) {
+      if (row.disabled || !row.access_code) continue;
+      let allowed = false;
+      if (this.hasOwnerPermissions(row)) {
+        allowed = visibleToOwners;
+      } else if (device.owner_user_id && device.owner_user_id === row.id) {
+        allowed = true;
+      } else {
+        allowed = Boolean(
+          this.db
+            .query(
+              `SELECT 1 AS present FROM device_shares
+               WHERE device_id = ? AND user_id = ? AND revoked_at IS NULL`,
+            )
+            .get(deviceId, row.id),
+        );
+      }
+      if (allowed) codes.push(row.access_code);
+    }
+    return codes;
+  }
+
   listOwnerDevices(): DeviceListItem[] {
     const rows = this.db
       .query(
