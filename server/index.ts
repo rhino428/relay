@@ -333,28 +333,67 @@ function deviceNtfyTopic(deviceId: string): string | null {
   return hostCode ? ntfyTopicForPairingCode(hostCode) : null;
 }
 
+function addOnlineAgents(devices: Array<Record<string, unknown>>) {
+  const byId = new Map<string, Record<string, unknown>>();
+  for (const device of devices) {
+    if (typeof device.id === "string") byId.set(device.id, device);
+  }
+  for (const { device, busy } of agents.values()) {
+    const existing = byId.get(device.id);
+    byId.set(
+      device.id,
+      existing
+        ? {
+            ...existing,
+            ...device,
+            online: true,
+            busy,
+            ntfyTopic: existing.ntfyTopic ?? deviceNtfyTopic(device.id),
+          }
+        : {
+            ...storedDevice(
+              device.id,
+              device as unknown as DeviceInfo,
+              true,
+              busy,
+            ),
+            permission: "owner",
+            ntfyTopic: deviceNtfyTopic(device.id),
+          },
+    );
+  }
+  return Array.from(byId.values());
+}
+
 function storedDevicesForAuth(auth: { master: boolean; user: User | null }) {
   const items = auth.user
     ? store.listDevicesForUser(auth.user.id)
     : auth.master
       ? store.listOwnerDevices()
       : [];
-  return items.map((item) => ({
+  const devices = items.map((item) => ({
     ...storedDevice(item.id, item.info, false, false),
     ntfyTopic: deviceNtfyTopic(item.id),
     permission: item.permission,
   }));
+  const seesEveryHost =
+    auth.master || Boolean(auth.user && userHasOwnerPermissions(auth.user));
+  return seesEveryHost ? addOnlineAgents(devices) : devices;
 }
 
 function devicesForClient(ws: ServerWebSocket<WSData>): unknown[] {
   if (ws.data.authKind === "user" && ws.data.userId) {
-    return store.listDevicesForUser(ws.data.userId).map((item) => {
+    const devices = store.listDevicesForUser(ws.data.userId).map((item) => {
       const entry = agents.get(item.id);
       return {
         ...storedDevice(item.id, item.info, Boolean(entry), entry?.busy ?? false),
         permission: item.permission,
       };
     });
+    const user = store.getUser(ws.data.userId);
+    return user && userHasOwnerPermissions(user)
+      ? addOnlineAgents(devices)
+      : devices;
   }
   const online = listDevices();
   if (ws.data.authKind !== "legacy") return online;

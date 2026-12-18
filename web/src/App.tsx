@@ -13,6 +13,7 @@ import {
 import type { Device, ThemeId } from "./types";
 
 const STORAGE_KEY = "relay.accessKey";
+const MODE_STORAGE_KEY = "relay.mode";
 
 function readStoredKey(): string {
   try {
@@ -34,12 +35,21 @@ function storeKey(value: string | null): void {
 function readInitialMode(): RelayMode {
   try {
     const requested = new URLSearchParams(window.location.search).get("mode");
-    if (requested === "chromebook") return "chromebook";
+    if (requested === "normal" || requested === "chromebook") return requested;
+    const stored = window.localStorage.getItem(MODE_STORAGE_KEY);
+    if (stored === "normal" || stored === "chromebook") return stored;
   } catch {
-    // URL parsing can be unavailable.
+    // URL parsing or storage can be unavailable.
   }
-  // Normal is always the default. Only an explicit ?mode=chromebook changes it.
   return "normal";
+}
+
+function storeMode(mode: RelayMode): void {
+  try {
+    window.localStorage.setItem(MODE_STORAGE_KEY, mode);
+  } catch {
+    // Storage can be unavailable in private windows.
+  }
 }
 
 export default function App() {
@@ -71,6 +81,7 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
+    storeMode(mode);
     try {
       const url = new URL(window.location.href);
       if (url.searchParams.get("mode") !== mode) {

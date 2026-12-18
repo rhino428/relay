@@ -13,6 +13,7 @@ import {
   decodeNtfyEnvelope,
   deriveNtfyTopic,
   encodeNtfyEnvelope,
+  normalizeRelayKey,
   publishNtfyEnvelope,
   signalDataOf,
 } from "../lib/ntfy";
@@ -87,6 +88,71 @@ function makeClientId(): string {
   return `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+const DEVICE_CACHE_PREFIX = "relay.chromebook.devices.v1.";
+
+function readCachedDevices(key: string): Device[] {
+  try {
+    const raw = window.localStorage.getItem(
+      `${DEVICE_CACHE_PREFIX}${normalizeRelayKey(key)}`,
+    );
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const devices: Device[] = [];
+    for (const value of parsed.slice(0, 20)) {
+      if (!value || typeof value !== "object") continue;
+      const device = value as Partial<Device>;
+      if (
+        typeof device.id !== "string" ||
+        typeof device.name !== "string" ||
+        typeof device.ntfyTopic !== "string" ||
+        !device.ntfyTopic.startsWith("relay-d-")
+      ) {
+        continue;
+      }
+      devices.push({
+        id: device.id,
+        name: device.name,
+        os: typeof device.os === "string" ? device.os : "Desktop",
+        hostname: typeof device.hostname === "string" ? device.hostname : "",
+        version: typeof device.version === "string" ? device.version : "",
+        cpu: typeof device.cpu === "string" ? device.cpu : "",
+        gpu: typeof device.gpu === "string" ? device.gpu : "",
+        cores: typeof device.cores === "number" ? device.cores : 0,
+        memoryGb: typeof device.memoryGb === "number" ? device.memoryGb : 0,
+        screen: device.screen ?? { width: 0, height: 0 },
+        stream: device.stream ?? { width: 0, height: 0, fps: 0 },
+        online: false,
+        busy: false,
+        permission: device.permission,
+        ntfyTopic: device.ntfyTopic,
+      });
+    }
+    return devices;
+  } catch {
+    return [];
+  }
+}
+
+function writeCachedDevices(key: string, devices: Map<string, Device>): void {
+  try {
+    const saved = Array.from(devices.values())
+      .filter((device) => typeof device.ntfyTopic === "string" && device.ntfyTopic)
+      .slice(0, 20)
+      .map((device) => ({
+        ...device,
+        online: false,
+        busy: false,
+        ntfyTopic: device.ntfyTopic,
+      }));
+    const storageKey = `${DEVICE_CACHE_PREFIX}${normalizeRelayKey(key)}`;
+    if (saved.length === 0) window.localStorage.removeItem(storageKey);
+    else window.localStorage.setItem(storageKey, JSON.stringify(saved));
+  } catch {
+    // Storage can be unavailable in private windows.
+  }
+}
+
 export function useRelaySocket(key: string | null, mode: RelayMode) {
   const [status, setStatus] = useState<ConnectionStatus>(key ? "connecting" : "idle");
   const [devices, setDevices] = useState<Device[]>([]);
@@ -137,6 +203,9 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
       let lastPublished = "";
       let messageQueue: Promise<void> = Promise.resolve();
       const pairedDevices = new Map<string, Device>();
+      for (const cached of readCachedDevices(key)) {
+        pairedDevices.set(cached.id, cached);
+      }
       const ntfyDevices = new Map<
         string,
         { device: Device; busy: boolean; lastSeen: number }
@@ -191,7 +260,11 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
                     online: true,
                     busy: record.busy,
                   }
-                : { ...base, online: false, busy: false },
+                : {
+                    ...base,
+                    online: Boolean(base.online),
+                    busy: Boolean(base.busy),
+                  },
             );
           }
           // The master owner key sees every online host that shares its key.
@@ -345,6 +418,7 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
           if (rawTopic !== ntfyTopicRef.current) desired.add(rawTopic);
         }
         ntfyDeviceTopicsRef.current = nextDeviceTopics;
+        writeCachedDevices(key, pairedDevices);
         desiredTopics.clear();
         for (const value of desired) desiredTopics.add(value);
         for (const [value, ws] of Array.from(extraSockets.entries())) {
@@ -567,6 +641,7 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
         }
       };
 
+      syncDeviceTopics();
       presenceTimer = window.setInterval(publishDevices, 5000);
       void connect();
 
