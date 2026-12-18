@@ -19,6 +19,7 @@ import json
 import math
 import os
 import platform
+import queue
 import socket
 import subprocess
 import sys
@@ -27,8 +28,9 @@ import time
 import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from fractions import Fraction
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from urllib.parse import quote, urlparse
 
 import aiortc.codecs as _aiortc_codecs
@@ -45,6 +47,7 @@ from aiortc.codecs.vpx import Vp8Encoder as _BaseVp8Encoder
 from aiortc.mediastreams import (
     VIDEO_CLOCK_RATE,
     VIDEO_TIME_BASE,
+    AudioStreamTrack,
     MediaStreamError,
     convert_timebase,
 )
@@ -54,6 +57,14 @@ try:  # fast pixel conversion for the screen capture path
     import numpy as _np
 except Exception:  # pragma: no cover - optional dependency
     _np = None
+
+if sys.platform == "win32":
+    try:  # Windows speaker loopback (WASAPI) for PC sound output
+        import soundcard as _soundcard
+    except Exception:  # pragma: no cover - optional dependency
+        _soundcard = None
+else:
+    _soundcard = None
 
 try:  # Windows Desktop Duplication capture (much faster than GDI)
     import dxcam as _dxcam
@@ -650,6 +661,177 @@ class LowLatencyVp8Encoder(_BaseVp8Encoder):
 
 # aiortc looks up Vp8Encoder by name when it creates a video sender.
 _aiortc_codecs.Vp8Encoder = LowLatencyVp8Encoder
+
+
+def sdp_accepts_audio(sdp: str) -> bool:
+    """Return True when the browser offer has an audio section that can receive."""
+    for section in sdp.split("m=")[1:]:
+        lines = section.splitlines()
+        header = lines[0].split() if lines else []
+        if len(header) < 2 or header[0] != "audio" or header[1] == "0":
+            continue
+        direction = {
+            line.strip() for line in lines[1:] if line.strip().startswith("a=")
+        }
+        if "a=sendonly" in direction or "a=inactive" in direction:
+            continue
+        return True
+    return False
+
+
+def _pcm16_from_float(data: Any, channels: int = 2) -> bytes:
+    """Convert float audio samples in [-1, 1] to interleaved s16 PCM."""
+    if _np is None:
+        return b""
+    array = _np.asarray(data, dtype=_np.float32)
+    if array.ndim == 1:
+        array = array.reshape(-1, 1)
+    if array.shape[1] == 1 and channels > 1:
+        array = _np.repeat(array, channels, axis=1)
+    elif array.shape[1] > channels:
+        array = array[:, :channels]
+    pcm = (_np.clip(array, -1.0, 1.0) * 32767.0).astype(_np.int16)
+    return pcm.tobytes()
+
+
+class SystemAudioTrack(AudioStreamTrack):
+    """Stream the PC speaker output as 48 kHz stereo audio.
+
+    Windows WASAPI loopback records the default speaker in a background
+    thread. The WebRTC sender pulls 20 ms s16 frames from a short queue.
+    """
+
+    SAMPLE_RATE = 48000
+    CHANNELS = 2
+    SAMPLES_PER_FRAME = 960  # 20 ms
+    FRAME_BYTES = SAMPLES_PER_FRAME * CHANNELS * 2
+    MAX_QUEUED_CHUNKS = 8
+
+    def __init__(self, on_unavailable: Optional[Callable[[], None]] = None) -> None:
+        super().__init__()
+        self._on_unavailable = on_unavailable
+        self._queue: "queue.Queue[bytes]" = queue.Queue(
+            maxsize=self.MAX_QUEUED_CHUNKS
+        )
+        self._stop_event = threading.Event()
+        self._capture_lock = threading.Lock()
+        self._capture_started = False
+        self._thread: Optional[threading.Thread] = None
+        self._pending = bytearray()
+        self._pts = 0
+        self._next_time: Optional[float] = None
+
+    def _ensure_capture(self) -> None:
+        with self._capture_lock:
+            if self._capture_started or self.readyState != "live":
+                return
+            self._capture_started = True
+            self._thread = threading.Thread(
+                target=self._capture_loop,
+                name="relay-audio-capture",
+                daemon=True,
+            )
+            self._thread.start()
+
+    def _enqueue_pcm(self, chunk: bytes) -> None:
+        try:
+            self._queue.put_nowait(chunk)
+            return
+        except queue.Full:
+            pass
+        try:
+            self._queue.get_nowait()
+        except queue.Empty:
+            pass
+        try:
+            self._queue.put_nowait(chunk)
+        except queue.Full:
+            pass
+
+    def _capture_loop(self) -> None:
+        if _soundcard is None or _np is None:
+            return
+        buffer = bytearray()
+        try:
+            speaker = _soundcard.default_speaker()
+            if speaker is None:
+                raise RuntimeError("no output device")
+            microphone = _soundcard.get_microphone(
+                id=str(speaker.name), include_loopback=True
+            )
+            with microphone.recorder(
+                samplerate=self.SAMPLE_RATE,
+                channels=self.CHANNELS,
+                blocksize=self.SAMPLES_PER_FRAME,
+            ) as recorder:
+                while not self._stop_event.is_set() and self.readyState == "live":
+                    data = recorder.record(numframes=self.SAMPLES_PER_FRAME)
+                    if data is None:
+                        continue
+                    buffer.extend(_pcm16_from_float(data, self.CHANNELS))
+                    while len(buffer) >= self.FRAME_BYTES:
+                        chunk = bytes(buffer[: self.FRAME_BYTES])
+                        del buffer[: self.FRAME_BYTES]
+                        self._enqueue_pcm(chunk)
+        except Exception as exc:
+            if not self._stop_event.is_set():
+                log(f"Sound capture unavailable ({exc.__class__.__name__}).")
+                self._mark_unavailable()
+
+    def _mark_unavailable(self) -> None:
+        self.stop()
+        callback = self._on_unavailable
+        if callback is not None:
+            try:
+                callback()
+            except Exception:
+                pass
+
+    def _next_chunk(self) -> bytes:
+        if not self._pending:
+            # Drop stale audio when the sender paused, so sound stays current.
+            while self._queue.qsize() > 4:
+                try:
+                    self._queue.get_nowait()
+                except queue.Empty:
+                    break
+        while len(self._pending) < self.FRAME_BYTES:
+            try:
+                self._pending.extend(self._queue.get_nowait())
+            except queue.Empty:
+                break
+        if len(self._pending) >= self.FRAME_BYTES:
+            chunk = bytes(self._pending[: self.FRAME_BYTES])
+            del self._pending[: self.FRAME_BYTES]
+            return chunk
+        return bytes(self.FRAME_BYTES)
+
+    async def recv(self) -> av.AudioFrame:
+        if self.readyState != "live":
+            raise MediaStreamError
+        self._ensure_capture()
+        now = time.monotonic()
+        if self._next_time is None:
+            self._next_time = now
+        wait = self._next_time - now
+        if wait > 0:
+            await asyncio.sleep(wait)
+        self._next_time += self.SAMPLES_PER_FRAME / self.SAMPLE_RATE
+        if time.monotonic() - self._next_time > 0.2:
+            self._next_time = time.monotonic()
+        frame = av.AudioFrame(
+            format="s16", layout="stereo", samples=self.SAMPLES_PER_FRAME
+        )
+        frame.planes[0].update(self._next_chunk())
+        frame.sample_rate = self.SAMPLE_RATE
+        frame.pts = self._pts
+        frame.time_base = Fraction(1, self.SAMPLE_RATE)
+        self._pts += self.SAMPLES_PER_FRAME
+        return frame
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        super().stop()
 
 
 class ScreenTrack(VideoStreamTrack):
@@ -1634,6 +1816,8 @@ class RelayAgent:
         self.pc: Optional[RTCPeerConnection] = None
         self.channel: Any = None
         self.video_track: Optional[ScreenTrack] = None
+        self.audio_track: Optional[SystemAudioTrack] = None
+        self._audio_failed = False
         self.input: Optional[InputController] = None
         self.active_client: Optional[str] = None
         self.ws_mode = False
@@ -2090,6 +2274,20 @@ class RelayAgent:
                 self.max_height,
             )
             input_controller = InputController(track.region)
+            self._audio_failed = False
+            audio_track: Optional[SystemAudioTrack] = None
+            loop = asyncio.get_running_loop()
+
+            def audio_failed() -> None:
+                self._audio_failed = True
+                if not loop.is_closed():
+                    loop.call_soon_threadsafe(self._notify_audio_unavailable)
+
+            if sdp_accepts_audio(sdp) and _soundcard is not None and _np is not None:
+                try:
+                    audio_track = SystemAudioTrack(on_unavailable=audio_failed)
+                except Exception as exc:
+                    log(f"Sound capture unavailable ({exc.__class__.__name__}).")
         except Exception as exc:
             await pc.close()
             log(f"Could not start capture: {exc}")
@@ -2104,6 +2302,7 @@ class RelayAgent:
 
         self.pc = pc
         self.video_track = track
+        self.audio_track = audio_track
         self.input = input_controller
         self.active_client = client_id
         self.active_transport = transport
@@ -2117,6 +2316,7 @@ class RelayAgent:
             if pc is not self.pc:
                 return
             self.channel = channel
+            self._notify_audio_unavailable()
 
             @channel.on("message")
             def on_message(message: Any) -> None:
@@ -2143,6 +2343,8 @@ class RelayAgent:
                 log("Peer link connected.")
 
         pc.addTrack(track)
+        if audio_track is not None:
+            pc.addTrack(audio_track)
 
         try:
             await pc.setRemoteDescription(RTCSessionDescription(sdp=sdp, type="offer"))
@@ -2165,9 +2367,10 @@ class RelayAgent:
             }
         )
         await self.set_presence(True)
+        sound_note = " Sound is enabled." if audio_track is not None else ""
         log(
             f"Browser connected. Streaming {track.target_size[0]}x{track.target_size[1]} "
-            f"at up to {track.fps} fps. Input is live."
+            f"at up to {track.fps} fps. Input is live.{sound_note}"
         )
 
     async def handle_ws_stream(
@@ -2218,6 +2421,7 @@ class RelayAgent:
             return
 
         self.video_track = track
+        self.audio_track = None
         self.input = input_controller
         self.active_client = client_id
         self.active_transport = "ws"
@@ -2327,9 +2531,11 @@ class RelayAgent:
         pc = self.pc
         channel = self.channel
         track = self.video_track
+        audio_track = getattr(self, "audio_track", None)
         controller = self.input
         target = self.active_client
-        if pc is None and track is None and controller is None:
+        self._audio_failed = False
+        if pc is None and track is None and audio_track is None and controller is None:
             if release_presence:
                 await self.set_presence(False)
             return
@@ -2339,6 +2545,7 @@ class RelayAgent:
         self.pc = None
         self.channel = None
         self.video_track = None
+        self.audio_track = None
         self.input = None
         self.active_client = None
         self.active_transport = None
@@ -2370,6 +2577,12 @@ class RelayAgent:
             except Exception:
                 pass
 
+        if audio_track is not None:
+            try:
+                audio_track.stop()
+            except Exception:
+                pass
+
         if pc is not None:
             try:
                 await pc.close()
@@ -2394,6 +2607,10 @@ class RelayAgent:
             log("Session closed.")
 
     # -- browser control messages ------------------------------------------
+
+    def _notify_audio_unavailable(self) -> None:
+        if getattr(self, "_audio_failed", False) and self.pc is not None:
+            self.send_channel({"type": "audio", "available": False})
 
     def send_channel(self, payload: dict[str, Any]) -> None:
         channel = self.channel

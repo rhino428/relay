@@ -11,6 +11,8 @@ import {
   Monitor,
   MousePointer2,
   RefreshCw,
+  Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -106,6 +108,8 @@ export function Session({
   const sessionRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLButtonElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const soundButtonRef = useRef<HTMLButtonElement>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const dcRef = useRef<RTCDataChannel | null>(null);
   const frameRef = useRef<HTMLImageElement>(null);
@@ -151,6 +155,10 @@ export function Session({
   const [editableFocused, setEditableFocused] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [gamepadCount, setGamepadCount] = useState(0);
+  const [hasAudio, setHasAudio] = useState(false);
+  const [soundOn, setSoundOn] = useState(true);
+  const soundOnRef = useRef(true);
+  const [audioBlocked, setAudioBlocked] = useState(false);
   const gamepadStateRef = useRef<GamepadState>(EMPTY_GAMEPAD_STATE);
   const textInputRef = useRef<HTMLInputElement>(null);
   const probeSeqRef = useRef(0);
@@ -191,6 +199,20 @@ export function Session({
     setTransport(next);
   }, []);
 
+  useEffect(() => {
+    soundOnRef.current = soundOn;
+  }, [soundOn]);
+
+  const playAudio = useCallback(() => {
+    const audio = audioRef.current;
+    if (!audio || !soundOnRef.current) return;
+    audio.muted = false;
+    void audio
+      .play()
+      .then(() => setAudioBlocked(false))
+      .catch(() => setAudioBlocked(true));
+  }, []);
+
   const handleEditableHint = useCallback((editable: boolean) => {
     setEditableFocused(editable);
     const input = textInputRef.current;
@@ -226,6 +248,8 @@ export function Session({
     setVideoReady(false);
     setControlOpen(false);
     setGamingOpen(false);
+    setHasAudio(false);
+    setAudioBlocked(false);
     setConnState("new");
     setPing(null);
     setFps(null);
@@ -243,6 +267,10 @@ export function Session({
       textInputRef.current.blur();
     }
     if (frameRef.current) frameRef.current.removeAttribute("src");
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.srcObject = null;
+    }
 
     pressedButtonsRef.current.clear();
     heldKeysRef.current.clear();
@@ -263,6 +291,7 @@ export function Session({
       setErrorDetail(detail);
       setPing(null);
       setFps(null);
+      if (audioRef.current) audioRef.current.pause();
       try {
         dcRef.current?.close();
       } catch {
@@ -314,6 +343,12 @@ export function Session({
       if (pcRef.current === connection) pcRef.current = null;
       setVideoReady(false);
       setControlOpen(false);
+      setHasAudio(false);
+      setAudioBlocked(false);
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.srcObject = null;
+      }
       setFps(null);
       setTransportMode("relay");
       const sent = sendSignal(device.id, {
@@ -336,8 +371,9 @@ export function Session({
       }, 15_000);
     };
 
-    // The browser only receives video. The host agent adds the matching
-    // send-only track when it answers.
+    // The browser receives video and PC sound. The host agent adds the
+    // matching send-only tracks when it answers.
+    connection.addTransceiver("audio", { direction: "recvonly" });
     connection.addTransceiver("video", { direction: "recvonly" });
 
     dc = connection.createDataChannel("control", { ordered: true });
@@ -362,6 +398,7 @@ export function Session({
         source?: string;
         seq?: number;
         editable?: boolean;
+        available?: boolean;
       };
       try {
         message = JSON.parse(String(event.data));
@@ -371,6 +408,16 @@ export function Session({
       if (message.t === "p" && typeof message.ts === "number") {
         lastPongRef.current = performance.now();
         setPing(Math.max(1, Math.round(performance.now() - message.ts)));
+      } else if (message.type === "audio") {
+        if (message.available === false) {
+          setHasAudio(false);
+          setAudioBlocked(false);
+          const audio = audioRef.current;
+          if (audio) {
+            audio.pause();
+            audio.srcObject = null;
+          }
+        }
       } else if (message.type === "editable") {
         if (message.source === "point") {
           const pending = pendingProbeRef.current;
@@ -385,6 +432,22 @@ export function Session({
 
     connection.ontrack = (event) => {
       if (disposed) return;
+      const track = event.track;
+      if (track.kind === "audio") {
+        const audio = audioRef.current;
+        if (!audio) return;
+        try {
+          audio.srcObject = new MediaStream([track]);
+          audio.muted = !soundOnRef.current;
+          setHasAudio(true);
+          setAudioBlocked(false);
+          if (soundOnRef.current) playAudio();
+        } catch {
+          // Audio playback is not supported here.
+        }
+        return;
+      }
+      if (track.kind !== "video") return;
       const video = videoRef.current;
       if (!video) return;
       // Ask the browser to keep only a small playout buffer. This removes
@@ -403,8 +466,11 @@ export function Session({
       } catch {
         // Older browsers do not support this control.
       }
-      const stream = event.streams[0] ?? new MediaStream([event.track]);
-      video.srcObject = stream;
+      try {
+        video.srcObject = new MediaStream([track]);
+      } catch {
+        video.srcObject = event.streams[0] ?? null;
+      }
       void video.play().catch(() => {
         // The video is muted, so autoplay normally succeeds.
       });
@@ -585,6 +651,14 @@ export function Session({
           // The video element was already removed.
         }
       }
+      if (audioRef.current) {
+        try {
+          audioRef.current.pause();
+          audioRef.current.srcObject = null;
+        } catch {
+          // The audio element was already removed.
+        }
+      }
       if (document.pointerLockElement === stageRef.current) {
         document.exitPointerLock();
       }
@@ -598,6 +672,7 @@ export function Session({
     device.id,
     handleEditableHint,
     ntfyMode,
+    playAudio,
     sendSignal,
     setTransportMode,
     subscribe,
@@ -679,6 +754,49 @@ export function Session({
       if (supportsFrameCallback) video.cancelVideoFrameCallback(rvfcHandle);
     };
   }, [phase, transport]);
+
+  // Browsers can block sound until a click or key press. While blocked,
+  // retry on the first gesture outside the sound button.
+  useEffect(() => {
+    if (!hasAudio || !soundOn || phase !== "live" || !audioBlocked) return;
+    const resume = (event: Event) => {
+      const button = soundButtonRef.current;
+      if (
+        button &&
+        event.target instanceof Node &&
+        button.contains(event.target)
+      ) {
+        return;
+      }
+      playAudio();
+    };
+    playAudio();
+    window.addEventListener("pointerdown", resume, true);
+    window.addEventListener("keydown", resume, true);
+    return () => {
+      window.removeEventListener("pointerdown", resume, true);
+      window.removeEventListener("keydown", resume, true);
+    };
+  }, [attempt, audioBlocked, hasAudio, phase, playAudio, soundOn]);
+
+  const toggleSound = () => {
+    const audio = audioRef.current;
+    if (!soundOn) {
+      soundOnRef.current = true;
+      setSoundOn(true);
+      setAudioBlocked(false);
+      playAudio();
+      return;
+    }
+    if (audioBlocked) {
+      playAudio();
+      return;
+    }
+    soundOnRef.current = false;
+    setSoundOn(false);
+    setAudioBlocked(false);
+    if (audio) audio.muted = true;
+  };
 
   /* ---------------------------------------------------------------- */
   /*  Fullscreen                                                       */
@@ -1469,6 +1587,13 @@ export function Session({
         }}
 
       />
+      <audio
+        ref={audioRef}
+        className="session__audio"
+        autoPlay
+        playsInline
+        onPlaying={() => setAudioBlocked(false)}
+      />
       <button
         type="button"
         className="session__stage"
@@ -1632,6 +1757,32 @@ export function Session({
           >
             <Gamepad2 size={16} />
           </button>
+
+          {hasAudio ? (
+            <button
+              ref={soundButtonRef}
+              type="button"
+              className={`bar__icon${soundOn && !audioBlocked ? " is-active" : ""}`}
+              onClick={toggleSound}
+              aria-label={
+                soundOn && !audioBlocked ? "Mute PC sound" : "Play PC sound"
+              }
+              aria-pressed={soundOn && !audioBlocked}
+              title={
+                !soundOn
+                  ? "PC sound is off. Click to turn it on."
+                  : audioBlocked
+                    ? "Click to play PC sound."
+                    : "PC sound is on. Click to mute."
+              }
+            >
+              {soundOn && !audioBlocked ? (
+                <Volume2 size={16} />
+              ) : (
+                <VolumeX size={16} />
+              )}
+            </button>
+          ) : null}
 
           <button
             type="button"

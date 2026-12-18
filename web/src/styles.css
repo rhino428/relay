@@ -1946,6 +1946,14 @@ a {
   -webkit-tap-highlight-color: transparent;
 }
 
+.session__audio {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
 .session__video {
   display: block;
   width: 100%;
@@ -2186,6 +2194,12 @@ a {
 }
 
 .bar__icon:hover {
+  border-color: var(--line-strong);
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text);
+}
+
+.bar__icon.is-active {
   border-color: var(--line-strong);
   background: rgba(255, 255, 255, 0.1);
   color: var(--text);

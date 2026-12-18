@@ -1,9 +1,9 @@
 # Relay
 
 Relay turns a browser into a private window into your home PC. It streams the
-screen with WebRTC and sends mouse, keyboard and scroll input back to the
-computer. It is a small, self-hosted remote desktop with a cloud-gaming style
-"Game" mouse mode.
+screen and PC sound with WebRTC and sends mouse, keyboard and scroll input back
+to the computer. It is a small, self-hosted remote desktop with a cloud-gaming
+style "Game" mouse mode.
 
 ```
  Browser (React)  <---- WebRTC video + encrypted input channel ---->  Host agent (Python)
@@ -306,9 +306,12 @@ attempts per address, but a long random key is still your main protection.
 - If a key or mouse button could stay held after a sudden disconnect, the
   agent releases all held input when the session closes, when the page loses
   focus, and when you switch mouse modes.
-- **Not included yet:** audio streaming, file transfer, clipboard sync, touch
-  gestures for phones, multi-monitor capture (use `--monitor 2`, `3`, … for
-  one screen at a time), and remote wake from sleep.
+- PC sound is sent over WebRTC on Windows from the default speaker output.
+  Other systems currently stream video only. The server video fallback (used
+  when WebRTC cannot connect) has no sound.
+- **Not included yet:** file transfer, clipboard sync, touch gestures for
+  phones, multi-monitor capture (use `--monitor 2`, `3`, … for one screen at a
+  time), and remote wake from sleep.
 
 ## Troubleshooting
 
