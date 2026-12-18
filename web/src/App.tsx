@@ -4,6 +4,7 @@ import { Dashboard } from "./components/Dashboard";
 import { Session } from "./components/Session";
 import { useRelaySocket } from "./hooks/useRelaySocket";
 import { saveThemePreference } from "./lib/api";
+import { isNtfyMode } from "./lib/relay";
 import type { RelayMode } from "./lib/relay";
 import {
   applyTheme,
@@ -205,6 +206,7 @@ export default function App() {
         device={activeDevice}
         iceServers={iceServers}
         relayStatus={status}
+        ntfyMode={isNtfyMode(mode)}
         sendSignal={sendSignal}
         subscribe={subscribe}
         onExit={() => setActiveDevice(null)}

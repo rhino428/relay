@@ -220,8 +220,8 @@ class NtfyTransportTests(unittest.TestCase):
         }
         asyncio.run(agent.handle_ntfy_event(json.dumps(hello), topic=device_topic))
         hello_topics = {topic for topic, _ in calls}
-        self.assertIn(device_topic, hello_topics)
-        self.assertIn(agent.ntfy_topic, hello_topics)
+        # Reply on the topic that asked, so one hello costs one ntfy request.
+        self.assertEqual(hello_topics, {device_topic})
 
         calls.clear()
         offer = {

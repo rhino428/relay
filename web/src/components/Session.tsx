@@ -36,6 +36,7 @@ type SessionProps = {
   device: Device;
   iceServers: IceServer[];
   relayStatus: ConnectionStatus;
+  ntfyMode?: boolean;
   sendSignal: (target: string, data: SignalData) => boolean;
   subscribe: (listener: SignalListener) => () => void;
   onExit: () => void;
@@ -97,6 +98,7 @@ export function Session({
   device,
   iceServers,
   relayStatus,
+  ntfyMode = false,
   sendSignal,
   subscribe,
   onExit,
@@ -288,6 +290,13 @@ export function Session({
     const startRelayFallback = () => {
       if (disposed || fallbackStarted || phaseRef.current === "live") return;
       fallbackStarted = true;
+      if (ntfyMode) {
+        endWithError(
+          "Direct video link failed",
+          "This network blocked the direct video link. Try again, or switch to another Wi-Fi. Chromebook mode cannot use the server video relay.",
+        );
+        return;
+      }
       window.clearTimeout(deadline);
       window.clearTimeout(fallbackTimer);
       try {
@@ -474,6 +483,9 @@ export function Session({
 
     pingTimer = window.setInterval(() => {
       if (transportRef.current === "relay") {
+        // The server video relay is not available in Chromebook mode. Do not
+        // spend the small ntfy request budget on pings.
+        if (ntfyMode) return;
         if (phaseRef.current !== "error") {
           sendSignal(device.id, { type: "ping", ts: performance.now() });
         }
@@ -497,7 +509,7 @@ export function Session({
       if (phaseRef.current === "starting" && !fallbackStarted) {
         startRelayFallback();
       }
-    }, 8000);
+    }, ntfyMode ? 18000 : 8000);
 
     void (async () => {
       try {
@@ -585,6 +597,7 @@ export function Session({
     attempt,
     device.id,
     handleEditableHint,
+    ntfyMode,
     sendSignal,
     setTransportMode,
     subscribe,

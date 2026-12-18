@@ -194,9 +194,7 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
       let currentIsOwner = false;
       let retryTimer: number | undefined;
       let presenceTimer: number | undefined;
-      let helloTimer: number | undefined;
       let activeSocket: WebSocket | null = null;
-      let socketOpen = false;
       let welcomed = false;
       let failures = 0;
       let topic = "";
@@ -366,21 +364,11 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
           return;
         }
         extraSockets.set(targetTopic, socket);
-        let helloAgain: number | undefined;
         const current = socket;
         current.onopen = () => {
           if (stopped || extraSockets.get(targetTopic) !== current) return;
           openTopics.add(targetTopic);
           publishEnvelopeTo(targetTopic, { v: 1, k: "hello", from: clientId });
-          helloAgain = window.setTimeout(() => {
-            if (
-              !stopped &&
-              extraSockets.get(targetTopic) === current &&
-              current.readyState === WebSocket.OPEN
-            ) {
-              publishEnvelopeTo(targetTopic, { v: 1, k: "hello", from: clientId });
-            }
-          }, 1200);
         };
         current.onmessage = (event) => {
           if (stopped || extraSockets.get(targetTopic) !== current) return;
@@ -388,7 +376,6 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
           messageQueue = messageQueue.then(() => handleRaw(raw)).catch(() => {});
         };
         current.onclose = () => {
-          if (helloAgain !== undefined) window.clearTimeout(helloAgain);
           openTopics.delete(targetTopic);
           if (extraSockets.get(targetTopic) === current) {
             extraSockets.delete(targetTopic);
@@ -399,7 +386,7 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
             if (!stopped && desiredTopics.has(targetTopic)) {
               subscribeTopic(targetTopic);
             }
-          }, 3000);
+          }, 5000);
           extraRetryTimers.set(targetTopic, timer);
         };
         current.onerror = () => {
@@ -442,7 +429,7 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
 
       const scheduleRetry = () => {
         if (stopped) return;
-        const delay = Math.min(1000 * Math.max(1, failures), 5000);
+        const delay = Math.min(1000 * Math.max(1, failures), 15000);
         failures += 1;
         retryTimer = window.setTimeout(() => {
           void connect();
@@ -592,22 +579,15 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
           activeSocket = socket;
           wsRef.current = socket;
           welcomed = false;
-          socketOpen = false;
 
           socket.onopen = () => {
             if (stopped || activeSocket !== socket) return;
             welcomed = true;
             failures = 0;
-            socketOpen = true;
             openTopics.add(topic);
             setStatus("connected");
             setClientId(clientId);
             publishEnvelope({ v: 1, k: "hello", from: clientId });
-            helloTimer = window.setTimeout(() => {
-              if (!stopped && activeSocket === socket && socketOpen) {
-                publishEnvelope({ v: 1, k: "hello", from: clientId });
-              }
-            }, 1200);
           };
 
           socket.onmessage = (event) => {
@@ -618,12 +598,7 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
 
           socket.onclose = () => {
             if (stopped || activeSocket !== socket) return;
-            socketOpen = false;
             openTopics.delete(topic);
-            if (helloTimer !== undefined) {
-              window.clearTimeout(helloTimer);
-              helloTimer = undefined;
-            }
             activeSocket = null;
             if (wsRef.current === socket) wsRef.current = null;
             if (!welcomed) setStatus("offline");
@@ -649,7 +624,6 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
         stopped = true;
         if (retryTimer !== undefined) window.clearTimeout(retryTimer);
         if (presenceTimer !== undefined) window.clearInterval(presenceTimer);
-        if (helloTimer !== undefined) window.clearTimeout(helloTimer);
         if (activeSocket) {
           activeSocket.onmessage = null;
           activeSocket.onclose = null;

@@ -153,7 +153,7 @@ VERSION = "0.1.0"
 MIN_FPS = 5
 MAX_FPS = 60
 DISCONNECTED_GRACE_SECONDS = 6.0
-NTFY_HEARTBEAT_SECONDS = 15.0
+NTFY_HEARTBEAT_SECONDS = 25.0
 
 # Browser key codes that need the Windows extended-key flag.
 EXTENDED_VKS = {
@@ -1361,6 +1361,7 @@ class RelayAgent:
         self.active_transport: Optional[str] = None
         self._client_transports: dict[str, str] = {}
         self._client_topics: dict[str, str] = {}
+        self._last_client_seen = 0.0
         self._ntfy_publish_lock: Optional[asyncio.Lock] = None
         self.ice_servers: list[dict[str, Any]] = []
         if self.use_ntfy:
@@ -1497,7 +1498,9 @@ class RelayAgent:
         except Exception:
             pass
 
-    async def _send_ntfy_payload(self, payload: dict[str, Any]) -> None:
+    async def _send_ntfy_payload(
+        self, payload: dict[str, Any], only_topic: Optional[str] = None
+    ) -> None:
         if not self._ntfy_enabled():
             return
         kind = payload.get("type")
@@ -1534,6 +1537,8 @@ class RelayAgent:
         topics: list[str] = []
         if envelope.get("k") == "signal":
             topics.append(self._ntfy_topic_for_client(envelope.get("to")))
+        elif only_topic:
+            topics.append(only_topic)
         else:
             primary_topic = str(getattr(self, "ntfy_topic", "") or "")
             topics.append(primary_topic)
@@ -1549,14 +1554,27 @@ class RelayAgent:
             lock = asyncio.Lock()
             self._ntfy_publish_lock = lock
         for topic in topics:
-            try:
-                async with lock:
-                    await asyncio.to_thread(self._publish_ntfy_topic, encoded, topic)
-            except Exception as exc:
-                now = time.monotonic()
-                if now - getattr(self, "_last_publish_warning", 0.0) > 5.0:
-                    self._last_publish_warning = now
-                    log(f"Relay publish warning: {exc.__class__.__name__}")
+            for attempt in range(3):
+                try:
+                    async with lock:
+                        await asyncio.to_thread(
+                            self._publish_ntfy_topic, encoded, topic
+                        )
+                    break
+                except Exception as exc:
+                    if attempt < 2:
+                        # ntfy allows 60 requests per 5 minutes. Wake up after
+                        # a short pause instead of dropping signaling messages.
+                        await asyncio.sleep(1.5 * (attempt + 1))
+                        continue
+                    now = time.monotonic()
+                    if now - getattr(self, "_last_publish_warning", 0.0) > 5.0:
+                        self._last_publish_warning = now
+                        code = getattr(exc, "code", None)
+                        suffix = f" ({code})" if code else ""
+                        log(
+                            f"Relay publish warning: {exc.__class__.__name__}{suffix}"
+                        )
 
     async def send_ws(self, payload: dict[str, Any]) -> None:
         """Send to the right signaling leg for each message or client."""
@@ -1829,6 +1847,8 @@ class RelayAgent:
         self.active_transport = transport
         self.ws_mode = False
         self._closing_peer = False
+        self._last_client_seen = time.monotonic()
+        self._spawn(self._watch_client_presence(client_id, pc))
 
         @pc.on("datachannel")
         def on_datachannel(channel: Any) -> None:
@@ -1940,8 +1960,10 @@ class RelayAgent:
         self.active_client = client_id
         self.active_transport = "ws"
         self.ws_mode = True
+        self._last_client_seen = time.monotonic()
         self._ws_ack.clear()
         self._ws_task = self._spawn(self._ws_frame_loop(client_id, track))
+        self._spawn(self._watch_client_presence(client_id))
         self._show_control_notice()
         await self.set_presence(True)
         log(
@@ -2019,6 +2041,22 @@ class RelayAgent:
             "closed",
         ):
             await self.close_peer(notify=False, release_presence=True)
+
+    async def _watch_client_presence(
+        self, client_id: str, pc: Optional[Any] = None
+    ) -> None:
+        # A Chromebook tab can vanish without sending "bye" when Wi-Fi drops.
+        # Free the PC when its heartbeats stop so it does not stay busy forever.
+        while True:
+            await asyncio.sleep(5.0)
+            if self.active_client != client_id:
+                return
+            if pc is not None and self.pc is not pc:
+                return
+            now = time.monotonic()
+            if now - getattr(self, "_last_client_seen", now) > 45.0:
+                await self.close_peer(notify=False, release_presence=True)
+                return
 
     async def close_peer(self, notify: bool, release_presence: bool = True) -> None:
         self._hide_control_notice()
@@ -2112,6 +2150,7 @@ class RelayAgent:
     def apply_control(self, message: dict[str, Any], reply: Any = None) -> None:
         kind = message.get("t")
         if kind == "p":
+            self._last_client_seen = time.monotonic()
             if reply is not None:
                 reply({"t": "p", "ts": message.get("ts")})
             return
@@ -2206,7 +2245,11 @@ class RelayAgent:
             return
         kind = envelope.get("k")
         if kind == "hello":
-            await self._send_ntfy_payload({"type": "register", "device": self.device})
+            reply_topic = topic or str(getattr(self, "ntfy_topic", "") or "")
+            await self._send_ntfy_payload(
+                {"type": "register", "device": self.device},
+                only_topic=reply_topic,
+            )
             return
         if kind == "signal" and envelope.get("to") == self.device_id:
             data = envelope.get("data")
@@ -2262,6 +2305,8 @@ class RelayAgent:
             if not client_id or not isinstance(data, dict):
                 return
             self._remember_client_transport(client_id, transport)
+            if client_id == self.active_client:
+                self._last_client_seen = time.monotonic()
             signal_type = data.get("type")
             if signal_type == "offer":
                 sdp = data.get("sdp")

@@ -11,7 +11,7 @@ export type RelayEnvelope = {
 const encoder = new TextEncoder();
 
 export const NTFY_HEARTBEAT_MS = 15_000;
-export const NTFY_ONLINE_TTL_MS = 45_000;
+export const NTFY_ONLINE_TTL_MS = 65_000;
 
 export function normalizeRelayKey(value: string): string {
   let out = "";
@@ -115,27 +115,42 @@ export function signalDataOf(envelope: RelayEnvelope): SignalData | null {
   return envelope.data as SignalData;
 }
 
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export async function publishNtfyEnvelope(
   httpBase: string,
   topic: string,
   payload: string,
 ): Promise<boolean> {
   if (payload.length > 3900) return false;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8000);
-  try {
-    const response = await fetch(`${httpBase}/${encodeURIComponent(topic)}`, {
-      method: "POST",
-      mode: "cors",
-      cache: "no-store",
-      headers: { "Content-Type": "text/plain" },
-      body: payload,
-      signal: controller.signal,
-    });
-    return response.ok;
-  } catch {
-    return false;
-  } finally {
-    clearTimeout(timer);
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const response = await fetch(`${httpBase}/${encodeURIComponent(topic)}`, {
+        method: "POST",
+        mode: "cors",
+        cache: "no-store",
+        headers: { "Content-Type": "text/plain" },
+        body: payload,
+        signal: controller.signal,
+      });
+      if (response.ok) return true;
+      if (attempt >= 2) return false;
+      const retryAfter = Number(response.headers.get("retry-after"));
+      const delay =
+        Number.isFinite(retryAfter) && retryAfter > 0
+          ? Math.min(6000, retryAfter * 1000)
+          : 2000 * (attempt + 1);
+      await wait(delay);
+    } catch {
+      if (attempt >= 2) return false;
+      await wait(2000 * (attempt + 1));
+    } finally {
+      clearTimeout(timer);
+    }
   }
+  return false;
 }
