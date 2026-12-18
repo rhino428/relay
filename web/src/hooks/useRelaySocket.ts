@@ -7,7 +7,9 @@ import {
   relayWebSocketUrl,
 } from "../lib/relay";
 import type { RelayMode } from "../lib/relay";
+import { ApiError, getMe, listDevices } from "../lib/api";
 import {
+  NTFY_ONLINE_TTL_MS,
   decodeNtfyEnvelope,
   deriveNtfyTopic,
   encodeNtfyEnvelope,
@@ -56,6 +58,20 @@ async function relayServerHealthy(mode: RelayMode): Promise<boolean> {
   }
 }
 
+function cleanIceServers(value: unknown): IceServer[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((server): server is IceServer => {
+    if (!server || typeof server !== "object") return false;
+    const urls = (server as { urls?: unknown }).urls;
+    return (
+      (typeof urls === "string" && urls.length > 0) ||
+      (Array.isArray(urls) &&
+        urls.length > 0 &&
+        urls.every((url) => typeof url === "string"))
+    );
+  });
+}
+
 function makeClientId(): string {
   if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
   return `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -74,6 +90,8 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
   const listenersRef = useRef<Set<SignalListener>>(new Set());
   const ntfyClientIdRef = useRef<string>("");
   const ntfyTopicRef = useRef<string>("");
+  const ntfyRefreshRef = useRef<(() => void) | null>(null);
+  const ntfyNotePairedRef = useRef<((device: Device) => void) | null>(null);
   const sendQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
@@ -91,19 +109,138 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
 
     if (ntfyMode) {
       let stopped = false;
+      let authFailed = false;
+      let identityVerified = false;
+      let apiReachable = false;
+      let currentUser: UserInfo | null = null;
+      let currentIsOwner = false;
       let retryTimer: number | undefined;
+      let presenceTimer: number | undefined;
+      let helloTimer: number | undefined;
       let activeSocket: WebSocket | null = null;
+      let socketOpen = false;
       let welcomed = false;
       let failures = 0;
       let topic = "";
+      let lastPublished = "";
       let messageQueue: Promise<void> = Promise.resolve();
-      const devicesById = new Map<string, Device>();
+      const pairedDevices = new Map<string, Device>();
+      const ntfyDevices = new Map<
+        string,
+        { device: Device; busy: boolean; lastSeen: number }
+      >();
       if (!ntfyClientIdRef.current) ntfyClientIdRef.current = makeClientId();
       const clientId = ntfyClientIdRef.current;
+      setClientId(clientId);
 
       setStatus("connecting");
       setDevices([]);
       setIceServers([]);
+      setUser(null);
+      setIsOwner(false);
+
+      const publishDevices = () => {
+        const nowMs = Date.now();
+        const result: Device[] = [];
+        const seen = new Set<string>();
+        const onlineRecord = (id: string) => {
+          const record = ntfyDevices.get(id);
+          return record && nowMs - record.lastSeen <= NTFY_ONLINE_TTL_MS
+            ? record
+            : null;
+        };
+        const pushNtfyDevice = (id: string) => {
+          if (seen.has(id)) return;
+          const record = onlineRecord(id);
+          if (!record) return;
+          seen.add(id);
+          result.push({
+            ...record.device,
+            online: true,
+            busy: record.busy,
+          });
+        };
+
+        if (apiReachable && (currentUser || currentIsOwner)) {
+          for (const [id, base] of pairedDevices) {
+            seen.add(id);
+            const record = onlineRecord(id);
+            result.push(
+              record
+                ? {
+                    ...base,
+                    ...record.device,
+                    online: true,
+                    busy: record.busy,
+                  }
+                : { ...base, online: false, busy: false },
+            );
+          }
+          // The master owner key sees every online host that shares its key.
+          if (currentIsOwner && !currentUser) {
+            for (const id of ntfyDevices.keys()) pushNtfyDevice(id);
+          }
+        } else {
+          // If the relay API is unreachable, Chromebook mode can still link
+          // through ntfy with hosts that share the same access code.
+          for (const id of ntfyDevices.keys()) pushNtfyDevice(id);
+        }
+
+        const signature = JSON.stringify(result);
+        if (signature === lastPublished) return;
+        lastPublished = signature;
+        setDevices(result);
+      };
+
+      const refreshPairedDevices = () => {
+        if (stopped || authFailed || !apiReachable) return;
+        void (async () => {
+          try {
+            const response = await listDevices(key);
+            if (stopped) return;
+            pairedDevices.clear();
+            for (const device of Array.isArray(response.devices)
+              ? response.devices
+              : []) {
+              if (device && typeof device.id === "string") {
+                pairedDevices.set(device.id, device);
+              }
+            }
+            publishDevices();
+          } catch (err) {
+            if (
+              !stopped &&
+              err instanceof ApiError &&
+              (err.status === 401 || err.status === 403)
+            ) {
+              authFailed = true;
+              setStatus("unauthorized");
+              setDevices([]);
+              setUser(null);
+              setIsOwner(false);
+              try {
+                activeSocket?.close();
+              } catch {
+                // The socket was already closed.
+              }
+            }
+          }
+        })();
+      };
+
+      const notePairedDevice = (device: Device) => {
+        if (stopped || !device || typeof device.id !== "string") return;
+        pairedDevices.set(device.id, {
+          ...(pairedDevices.get(device.id) ?? {}),
+          ...device,
+          online: false,
+        });
+        publishDevices();
+        refreshPairedDevices();
+      };
+
+      ntfyRefreshRef.current = refreshPairedDevices;
+      ntfyNotePairedRef.current = notePairedDevice;
 
       const publishEnvelope = (envelope: RelayEnvelope) => {
         const activeTopic = topic || ntfyTopicRef.current;
@@ -123,6 +260,72 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
         retryTimer = window.setTimeout(() => {
           void connect();
         }, delay);
+      };
+
+      const loadIdentity = async (): Promise<boolean> => {
+        try {
+          const me = await getMe(key);
+          if (stopped) return false;
+          currentUser = me.user && typeof me.user === "object" ? me.user : null;
+          currentIsOwner = Boolean(me.isOwner);
+          apiReachable = true;
+          identityVerified = true;
+          setUser(currentUser);
+          setIsOwner(currentIsOwner);
+          const servers = cleanIceServers(me.iceServers);
+          if (servers.length > 0) {
+            setIceServers((current) =>
+              JSON.stringify(current) === JSON.stringify(servers)
+                ? current
+                : servers,
+            );
+          }
+          try {
+            const response = await listDevices(key);
+            if (stopped) return false;
+            pairedDevices.clear();
+            for (const device of Array.isArray(response.devices)
+              ? response.devices
+              : []) {
+              if (device && typeof device.id === "string") {
+                pairedDevices.set(device.id, device);
+              }
+            }
+          } catch (err) {
+            if (
+              err instanceof ApiError &&
+              (err.status === 401 || err.status === 403)
+            ) {
+              throw err;
+            }
+            // Keep ntfy linking usable if the device list request fails.
+          }
+          publishDevices();
+          return true;
+        } catch (err) {
+          if (stopped) return false;
+          if (
+            err instanceof ApiError &&
+            (err.status === 401 || err.status === 403)
+          ) {
+            authFailed = true;
+            identityVerified = false;
+            setStatus("unauthorized");
+            setDevices([]);
+            setUser(null);
+            setIsOwner(false);
+            return false;
+          }
+          // A blocked or offline relay API must not stop the ntfy link.
+          apiReachable = false;
+          identityVerified = false;
+          currentUser = null;
+          currentIsOwner = false;
+          setUser(null);
+          setIsOwner(false);
+          publishDevices();
+          return true;
+        }
       };
 
       const handleRaw = async (raw: string) => {
@@ -150,32 +353,27 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
           if (typeof candidate.id !== "string" || typeof candidate.name !== "string") {
             return;
           }
-          if (Array.isArray(record.iceServers)) {
-            const received = record.iceServers.filter((server): server is IceServer => {
-              if (!server || typeof server !== "object") return false;
-              const urls = (server as { urls?: unknown }).urls;
-              return (
-                (typeof urls === "string" && urls.length > 0) ||
-                (Array.isArray(urls) &&
-                  urls.length > 0 &&
-                  urls.every((url) => typeof url === "string"))
-              );
-            });
-            if (received.length > 0) {
-              setIceServers((current) =>
-                JSON.stringify(current) === JSON.stringify(received)
-                  ? current
-                  : received,
-              );
-            }
+          const received = cleanIceServers(record.iceServers);
+          if (received.length > 0) {
+            setIceServers((current) =>
+              JSON.stringify(current) === JSON.stringify(received)
+                ? current
+                : received,
+            );
           }
+          const base = pairedDevices.get(candidate.id);
           const next = {
+            ...(base ?? {}),
             ...(candidate as Device),
             online: true,
             busy: Boolean(record.busy),
-          };
-          devicesById.set(next.id, next);
-          setDevices(Array.from(devicesById.values()));
+          } as Device;
+          ntfyDevices.set(next.id, {
+            device: next,
+            busy: Boolean(record.busy),
+            lastSeen: Date.now(),
+          });
+          publishDevices();
           return;
         }
 
@@ -190,22 +388,34 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
       };
 
       const connect = async () => {
-        if (stopped) return;
+        if (stopped || authFailed) return;
+        if (!identityVerified) {
+          const ok = await loadIdentity();
+          if (stopped || authFailed || !ok) return;
+        }
         try {
           if (!topic) topic = await deriveNtfyTopic(key);
-          if (stopped) return;
+          if (stopped || authFailed) return;
           ntfyTopicRef.current = topic;
           const socket = new WebSocket(`${ntfyWsBase}/${encodeURIComponent(topic)}/ws`);
           activeSocket = socket;
           wsRef.current = socket;
           welcomed = false;
+          socketOpen = false;
 
           socket.onopen = () => {
             if (stopped || activeSocket !== socket) return;
             welcomed = true;
             failures = 0;
+            socketOpen = true;
             setStatus("connected");
+            setClientId(clientId);
             publishEnvelope({ v: 1, k: "hello", from: clientId });
+            helloTimer = window.setTimeout(() => {
+              if (!stopped && activeSocket === socket && socketOpen) {
+                publishEnvelope({ v: 1, k: "hello", from: clientId });
+              }
+            }, 1200);
           };
 
           socket.onmessage = (event) => {
@@ -216,6 +426,11 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
 
           socket.onclose = () => {
             if (stopped || activeSocket !== socket) return;
+            socketOpen = false;
+            if (helloTimer !== undefined) {
+              window.clearTimeout(helloTimer);
+              helloTimer = undefined;
+            }
             activeSocket = null;
             if (wsRef.current === socket) wsRef.current = null;
             if (!welcomed) setStatus("offline");
@@ -233,11 +448,14 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
         }
       };
 
+      presenceTimer = window.setInterval(publishDevices, 5000);
       void connect();
 
       return () => {
         stopped = true;
         if (retryTimer !== undefined) window.clearTimeout(retryTimer);
+        if (presenceTimer !== undefined) window.clearInterval(presenceTimer);
+        if (helloTimer !== undefined) window.clearTimeout(helloTimer);
         if (activeSocket) {
           activeSocket.onmessage = null;
           activeSocket.onclose = null;
@@ -250,6 +468,8 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
         }
         if (wsRef.current === activeSocket) wsRef.current = null;
         ntfyTopicRef.current = "";
+        ntfyRefreshRef.current = null;
+        ntfyNotePairedRef.current = null;
         sendQueueRef.current = Promise.resolve();
       };
     }
@@ -426,6 +646,14 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
     }
   }, [mode]);
 
+  const refreshDevices = useCallback(() => {
+    ntfyRefreshRef.current?.();
+  }, []);
+
+  const notePairedDevice = useCallback((device: Device) => {
+    ntfyNotePairedRef.current?.(device);
+  }, []);
+
   const reconnect = useCallback(() => {
     setGeneration((value) => value + 1);
   }, []);
@@ -440,5 +668,7 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
     subscribe,
     sendSignal,
     reconnect,
+    refreshDevices,
+    notePairedDevice,
   };
 }

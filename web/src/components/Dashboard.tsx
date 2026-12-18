@@ -53,6 +53,7 @@ type DashboardProps = {
   onModeChange: (mode: RelayMode) => void;
   onThemeChange: (theme: ThemeId) => void;
   onOwnCodeChanged: (code: string) => void;
+  onPairedDevice: (device: Device) => void;
   onConnect: (device: Device) => void;
   onLock: () => void;
 };
@@ -68,6 +69,7 @@ export function Dashboard({
   onModeChange,
   onThemeChange,
   onOwnCodeChanged,
+  onPairedDevice,
   onConnect,
   onLock,
 }: DashboardProps) {
@@ -217,6 +219,8 @@ export function Dashboard({
               user={user}
               isOwner={isOwner}
               mode={mode}
+              devices={devices}
+              onPaired={onPairedDevice}
               onConnect={onConnect}
             />
             <section className="panel theme-panel" aria-labelledby="theme-title">

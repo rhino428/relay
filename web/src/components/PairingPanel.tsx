@@ -15,6 +15,8 @@ type PairingPanelProps = {
   user: UserInfo | null;
   isOwner: boolean;
   mode: RelayMode;
+  devices: Device[];
+  onPaired: (device: Device) => void;
   onConnect: (device: Device) => void;
 };
 
@@ -23,6 +25,8 @@ export function PairingPanel({
   user,
   isOwner,
   mode,
+  devices,
+  onPaired,
   onConnect,
 }: PairingPanelProps) {
   const [code, setCode] = useState("");
@@ -32,8 +36,7 @@ export function PairingPanel({
 
   const isChromebook = mode === "chromebook";
   const canPair = Boolean(user) || isOwner;
-  const canSubmit =
-    canPair && !isChromebook && !busy && code.trim().length >= 4;
+  const canSubmit = canPair && !busy && code.trim().length >= 4;
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -44,6 +47,7 @@ export function PairingPanel({
     try {
       const result = await pairWithCode(accessKey, code.trim());
       setPaired(result.device);
+      onPaired(result.device);
       setCode("");
     } catch (err) {
       setError(
@@ -71,11 +75,12 @@ export function PairingPanel({
         only need to pair once.
       </p>
 
-      {isChromebook ? (
+      {!canPair ? (
         <p className="panel-note panel-note--warn">
           <CircleAlert size={15} />
           <span>
-            Pairing needs Normal mode. Switch to Normal, then enter the code.
+            Pairing needs the relay server. Sign in again when the server is
+            reachable.
           </span>
         </p>
       ) : null}
@@ -99,7 +104,7 @@ export function PairingPanel({
             autoCapitalize="characters"
             spellCheck={false}
             maxLength={16}
-            disabled={!canPair || isChromebook}
+            disabled={!canPair}
           />
           <button
             type="submit"
@@ -123,29 +128,34 @@ export function PairingPanel({
         </p>
       ) : null}
 
-      {paired ? (
+      {paired ? (() => {
+        const livePaired =
+          devices.find((item) => item.id === paired.id) ??
+          (isChromebook ? { ...paired, online: false } : paired);
+        return (
         <div className="pair-success" role="status">
           <CheckCircle2 size={18} />
           <div>
-            <strong>Paired with {paired.name}</strong>
+            <strong>Paired with {livePaired.name}</strong>
             <span>
-              {paired.online
+              {livePaired.online
                 ? "This PC is online and saved to your access code. Press Connect to control it."
                 : "The PC is saved to your access code. It will appear online when Relay Agent is running."}
             </span>
           </div>
-          {paired.online ? (
+          {livePaired.online ? (
             <button
               type="button"
               className="btn btn--primary btn--sm"
-              onClick={() => onConnect(paired)}
+              onClick={() => onConnect(livePaired)}
             >
               Connect
               <ArrowRight size={15} />
             </button>
           ) : null}
         </div>
-      ) : null}
+        );
+      })() : null}
     </section>
   );
 }

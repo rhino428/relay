@@ -1,27 +1,47 @@
 import { relayApiUrl } from "./relay";
-import type { Device, DownloadFile, ThemeId, UserInfo } from "../types";
+import type { Device, DownloadFile, IceServer, ThemeId, UserInfo } from "../types";
 
 type ApiOptions = {
   method?: "GET" | "POST" | "PUT" | "DELETE";
   key?: string | null;
   body?: Record<string, unknown>;
   clientId?: string;
+  timeoutMs?: number;
 };
+
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
 
 async function apiRequest<T>(path: string, options: ApiOptions = {}): Promise<T> {
   const headers: Record<string, string> = {};
   if (options.body) headers["Content-Type"] = "application/json";
   if (options.key) headers.Authorization = `Bearer ${options.key}`;
   if (options.clientId) headers["X-Relay-Client"] = options.clientId;
+  const controller = options.timeoutMs ? new AbortController() : null;
+  const timer = controller
+    ? window.setTimeout(() => controller.abort(), options.timeoutMs)
+    : undefined;
   let response: Response;
   try {
     response = await fetch(`${relayApiUrl()}${path}`, {
       method: options.method ?? "GET",
       headers,
       body: options.body ? JSON.stringify(options.body) : undefined,
+      signal: controller?.signal,
     });
   } catch {
     throw new Error("Cannot reach the relay server. Check your connection.");
+  } finally {
+    if (timer !== undefined) window.clearTimeout(timer);
   }
   let data: Record<string, unknown> = {};
   try {
@@ -30,11 +50,23 @@ async function apiRequest<T>(path: string, options: ApiOptions = {}): Promise<T>
     data = {};
   }
   if (!response.ok) {
-    throw new Error(
+    throw new ApiError(
       typeof data.error === "string" ? data.error : "The relay refused that request.",
+      response.status,
+      typeof data.code === "string" ? data.code : undefined,
     );
   }
   return data as T;
+}
+
+export function getMe(
+  key: string,
+): Promise<{ user: UserInfo | null; isOwner: boolean; iceServers?: IceServer[] }> {
+  return apiRequest("/api/me", { key, timeoutMs: 5000 });
+}
+
+export function listDevices(key: string): Promise<{ devices: Device[] }> {
+  return apiRequest("/api/devices", { key, timeoutMs: 5000 });
 }
 
 export function pairWithCode(

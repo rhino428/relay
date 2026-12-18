@@ -1334,6 +1334,8 @@ html[data-theme="sunset"] .seg button.is-active {
 .user-row__who span {
   font-size: 12px;
   color: var(--muted);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .user-row__code,

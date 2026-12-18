@@ -112,7 +112,7 @@ const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const PAIRING_TTL_MS = 10 * 60 * 1000;
-const USERNAME_RE = /^[A-Za-z0-9_.-]{3,32}$/;
+const USERNAME_RE = /^[A-Za-z0-9_.-]+$/;
 const DEVICE_ID_RE = /^[A-Za-z0-9_-]{6,64}$/;
 const ACCESS_CODE_RE = /^[A-Za-z0-9_$-]{1,64}$/;
 
@@ -183,7 +183,7 @@ function validateUsername(username: string): string {
     throw new AccountError(
       400,
       "invalid_username",
-      "Username must be 3-32 letters, numbers, dots, dashes, or underscores.",
+      "Username can only use letters, numbers, dots, dashes, and underscores.",
     );
   }
   return value;

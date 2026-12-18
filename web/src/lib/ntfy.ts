@@ -10,6 +10,9 @@ export type RelayEnvelope = {
 
 const encoder = new TextEncoder();
 
+export const NTFY_HEARTBEAT_MS = 15_000;
+export const NTFY_ONLINE_TTL_MS = 45_000;
+
 export function normalizeRelayKey(value: string): string {
   let out = "";
   for (const char of value.trim().toUpperCase()) {

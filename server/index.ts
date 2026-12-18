@@ -1,6 +1,6 @@
 import type { ServerWebSocket } from "bun";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, resolve, sep } from "node:path";
 import {
   AccountError,
@@ -59,7 +59,6 @@ const ACCESS_CODES_FILE =
   process.env.RELAY_ACCESS_CODES_FILE?.trim() ||
   resolve(APP_DIR, "access-codes.txt");
 const DATABASE_PATH = resolve(DATA_DIR, "relay.sqlite");
-const freshDatabase = !existsSync(DATABASE_PATH);
 const store = new AccountsStore(DATABASE_PATH);
 
 // Keep a private text file on the server computer with the owner key and each
@@ -82,15 +81,8 @@ function writeAccessCodesFile(): void {
   }
 }
 
-// Seed the first example person only on a new database. A user the owner
-// deletes later must stay deleted after a server restart.
-if (freshDatabase) {
-  await store.ensureSeedUser({
-    username: "gage",
-    displayName: "Gage",
-    accessCode: "$",
-  });
-}
+// The server never seeds a fixed access code. The owner adds people from the
+// Access codes panel, so no default code is embedded in a downloaded server.
 writeAccessCodesFile();
 
 /* ------------------------------------------------------------------ */
@@ -318,6 +310,18 @@ function storedDevice(
     busy,
     paired: true,
   };
+}
+
+function storedDevicesForAuth(auth: { master: boolean; user: User | null }) {
+  const items = auth.user
+    ? store.listDevicesForUser(auth.user.id)
+    : auth.master
+      ? store.listOwnerDevices()
+      : [];
+  return items.map((item) => ({
+    ...storedDevice(item.id, item.info, false, false),
+    permission: item.permission,
+  }));
 }
 
 function devicesForClient(ws: ServerWebSocket<WSData>): unknown[] {
@@ -866,7 +870,12 @@ async function handleApi(request: Request, url: URL, ip: string): Promise<Respon
       user: auth.user ? publicUser(auth.user) : null,
       isOwner,
       themes: THEMES,
+      iceServers,
     });
+  }
+
+  if (path === "/api/devices" && request.method === "GET") {
+    return apiJson({ devices: storedDevicesForAuth(auth) });
   }
 
   if (path === "/api/me/theme" && (request.method === "PUT" || request.method === "POST")) {

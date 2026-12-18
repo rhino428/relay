@@ -132,6 +132,12 @@ The website has two connection tabs at the top:
 The site opens on **Normal** by default. You can link directly to a tab with
 `?mode=normal` or `?mode=chromebook`.
 
+Pairing and connecting work in both tabs. Relay Agent listens on the Normal
+relay and the Chromebook relay at the same time by default, so one host window
+and one pairing code work from either tab. On a PC set up earlier, replace the
+old `Relay-Host` folder or `Relay-Agent.exe` with the new one from
+`Relay-Share.zip` so the PC accepts Chromebook links.
+
 ### Themes
 
 Every user can pick a theme: Sky, Midnight, Forest or Sunset. The choice is
@@ -151,9 +157,11 @@ saved on your account and for your access code in this browser.
   **Pair a home PC**, and enter the pairing code. The host then appears in
   your computer list and you can press **Connect** to control it. Relay
   remembers that PC for your access code, so you do not need to pair it again
-  next time. `Relay-Share.zip` is safe to send to anyone: it includes the
-  iPhone app, share guide, and the `Relay-Host` folder, with no keys or access
-  codes.
+  next time. Pairing works in both the Normal and Chromebook tabs. A PC
+  paired in one tab appears in the other tab when the host PC runs Relay
+  Agent and you use the same access code. `Relay-Share.zip` is safe to send
+  to anyone: it includes the iPhone app, share guide, and the `Relay-Host`
+  folder, with no keys, access codes, or `access-codes.txt`.
 - While a browser is connected, a small notice at the top center of the
   shared screen says "Someone is controlling this PC". It stays above
   other windows and closes when the session ends. On Windows, the notice
@@ -166,13 +174,16 @@ saved on your account and for your access code in this browser.
   that relay server: `Relay-Share.zip` on the public relay, plus
   `Relay-Agent.exe`, `Relay-Server.exe`, and `Relay-unsigned.ipa`. The relay
   server sends these files only after it accepts the access code. The page
-  shows no download links before sign-in. `Relay-Pack.zip` stays private
-  because it contains `.env`.
-- The relay owner signs in with the server access key to see the user list
-  and add, change or delete personal access codes. The server writes all
-  active codes to `access-codes.txt` on the server computer, with each
-  person's name above their code and the owner key under `Owner`. Keep that
-  file private.
+  shows no download links before sign-in. The four public downloads contain
+  no access codes and no `access-codes.txt` file. `Relay-Pack.zip` stays
+  private because it contains `.env`.
+- Only the relay owner can see the user list and add, change or delete
+  personal access codes. Regular users cannot delete codes. When the owner
+  adds a person, the optional username can use letters, numbers, dots,
+  dashes and underscores. Usernames can be any length, from one character to
+  a very long name. The server writes all active codes to `access-codes.txt`
+  on the server computer, with each person's name above their code and the
+  owner key under `Owner`. Keep that file private.
 
 ### Physical controllers
 
@@ -200,6 +211,9 @@ python agent.py --help
 
 --server URL     Relay address. Default: http://localhost:8787
 --key KEY        Access key. Default: RELAY_ACCESS_KEY, otherwise asks.
+--transport MODE Signaling transport: both (default), ws (Normal only),
+                 or ntfy (Chromebook only).
+--ntfy-server URL Chromebook signaling base. Default: https://ntfy.envs.net
 --name NAME      Name shown on the website. Default: hostname.
 --monitor N      Monitor to share, 1 = primary. Default: 1.
 --fps N          Starting frame rate, 5-60. Default: 60.
@@ -209,6 +223,11 @@ python agent.py --help
 
 Environment variables: `RELAY_SERVER`, `RELAY_ACCESS_KEY`, `RELAY_DEVICE_NAME`,
 `RELAY_MONITOR`, `RELAY_FPS`, `RELAY_MAX_WIDTH`, `RELAY_MAX_HEIGHT`.
+
+By default the agent connects to both signaling paths: the Normal relay
+(WebSocket) and the Chromebook relay (ntfy). Use `--transport ws` to listen on
+the Normal relay only, or `--transport ntfy` to listen on the Chromebook relay
+only.
 
 The agent saves its device ID in `~/.relay/device_id` so your PC keeps the same
 identity between runs. On Windows it uses Desktop Duplication (`dxcam`) for
@@ -289,6 +308,11 @@ that PC and that its URL scheme matches the site (`https` needs `wss`).
 **"No answer from your PC"** — the offer reached the relay but no session came
 back. The agent may have stopped, another session may be replacing it, or the
 screen capture failed. Check the agent terminal.
+
+**Chromebook mode cannot find the PC** — make sure the PC runs the new
+`Relay-Agent.exe` from the latest `Relay-Share.zip`, the PC and the website
+use the same access code, and the Chromebook can open `https://ntfy.envs.net`.
+Check that the agent window says `Chromebook relay online`.
 
 **Connecting on a strict network fails** — add TURN settings above. STUN alone
 cannot connect some NAT combinations.

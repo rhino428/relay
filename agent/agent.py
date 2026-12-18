@@ -59,10 +59,85 @@ try:  # Windows Desktop Duplication capture (much faster than GDI)
     import dxcam as _dxcam
 except Exception:  # pragma: no cover - non-Windows or optional dependency
     _dxcam = None
+
+
+def _harden_dxcam_release() -> None:
+    """Fix dxcam double-releasing COM pointers on Windows.
+
+    dxcam calls .Release() on a comtypes pointer and then drops it. The
+    comtypes wrapper calls Release() again in __del__, which corrupts COM
+    reference counts and can log an access violation when a session closes.
+    """
+    if _dxcam is None:
+        return
+    try:
+        from dxcam.core.dxgi_duplicator import DXGIDuplicator
+        from dxcam.core.stagesurf import StageSurface
+    except Exception:
+        return
+    if getattr(DXGIDuplicator, "_relay_safe_release", False):
+        return
+
+    def release_duplicator(self: Any) -> None:
+        if self.duplicator is None:
+            return
+        try:
+            self.release_frame()
+        except Exception:
+            pass
+        try:
+            if getattr(self, "texture", None) is not None:
+                self.texture = None
+        except Exception:
+            pass
+        # Clear the wrapper and let comtypes Release it once from __del__.
+        self.duplicator = None
+
+    def release_stage_surface(self: Any) -> None:
+        try:
+            if getattr(self, "interface", None) is not None:
+                self.interface = None
+        except Exception:
+            pass
+        try:
+            if getattr(self, "texture", None) is not None:
+                self.texture = None
+        except Exception:
+            pass
+        try:
+            self.width = 0
+            self.height = 0
+        except Exception:
+            pass
+
+    try:
+        DXGIDuplicator.release = release_duplicator  # type: ignore[method-assign]
+        StageSurface.release = release_stage_surface  # type: ignore[method-assign]
+        DXGIDuplicator._relay_safe_release = True  # type: ignore[attr-defined]
+        StageSurface._relay_safe_release = True  # type: ignore[attr-defined]
+    except Exception:
+        pass
+
+
+if _dxcam is not None:
+    _harden_dxcam_release()
 from pynput.keyboard import Controller as KeyboardController
 from pynput.keyboard import KeyCode
 from pynput.mouse import Button
 from pynput.mouse import Controller as MouseController
+
+try:
+    from control_notice import (
+        hide_control_notice,
+        show_control_notice,
+        shutdown_control_notice,
+    )
+except ImportError:  # imported as the agent.agent package
+    from .control_notice import (
+        hide_control_notice,
+        show_control_notice,
+        shutdown_control_notice,
+    )
 
 try:  # optional virtual Xbox controller (needs ViGEmBus on Windows)
     import vgamepad as _vgamepad
@@ -77,6 +152,8 @@ except ImportError:  # websockets 12
 VERSION = "0.1.0"
 MIN_FPS = 5
 MAX_FPS = 60
+DISCONNECTED_GRACE_SECONDS = 6.0
+NTFY_HEARTBEAT_SECONDS = 15.0
 
 # Browser key codes that need the Windows extended-key flag.
 EXTENDED_VKS = {
@@ -246,6 +323,47 @@ def cpu_label() -> str:
 def gpu_label() -> str:
     if platform.system() != "Windows":
         return ""
+    # Read the display driver name from the registry first: it takes about
+    # 3 ms instead of ~0.5 s for a PowerShell process at every startup.
+    try:
+        import winreg
+
+        class_path = (
+            r"SYSTEM\CurrentControlSet\Control\Class"
+            "\\"
+            r"{4d36e968-e325-11ce-bfc1-08002be10318}"
+        )
+        names: list[str] = []
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, class_path) as key:
+            index = 0
+            while True:
+                try:
+                    subkey = winreg.EnumKey(key, index)
+                except OSError:
+                    break
+                index += 1
+                if not subkey.isdigit():
+                    continue
+                try:
+                    with winreg.OpenKey(key, subkey) as adapter:
+                        value, _ = winreg.QueryValueEx(adapter, "DriverDesc")
+                        name = " ".join(str(value).split())
+                        if name and name not in names:
+                            names.append(name)
+                except OSError:
+                    continue
+        if names:
+            real = [
+                name
+                for name in names
+                if not any(
+                    token in name.lower()
+                    for token in ("virtual", "remote", "basic display")
+                )
+            ]
+            return (real[0] if real else names[0])[:80]
+    except Exception:
+        pass
     try:
         creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         result = subprocess.run(
@@ -553,6 +671,7 @@ class ScreenTrack(VideoStreamTrack):
         )
         self._capture_ready = False
         self._cam: Any = None
+        self._cam_streaming = False
         self._sct: Any = None
         self._last_array: Any = None
         self._start_time: Optional[float] = None
@@ -578,16 +697,43 @@ class ScreenTrack(VideoStreamTrack):
     def _init_capture(self) -> None:
         self._capture_ready = True
         if _dxcam is not None and sys.platform == "win32":
+            cam = None
             try:
                 cam = _dxcam.create(
                     output_idx=max(0, self._monitor_index - 1),
                     output_color="BGRA",
+                    max_buffer_len=4,
                 )
-                if cam is not None:
+                # A background capture thread takes frames on a steady timer and
+                # keeps only the newest one. Calling grab() directly can pause
+                # for 15-55 ms when the desktop has not changed, which makes the
+                # stream stutter even though encoding is fast enough for 60 fps.
+                if cam is not None and hasattr(cam, "start"):
+                    cam.start(target_fps=MAX_FPS, video_mode=True)
+                    deadline = time.perf_counter() + 0.4
+                    first = None
+                    while time.perf_counter() < deadline:
+                        first = cam.grab(copy=True, new_frame_only=False)
+                        if first is not None:
+                            break
+                        time.sleep(0.005)
+                    if first is not None:
+                        self._cam = cam
+                        self._cam_streaming = True
+                        self._last_array = first
+                        return
+                elif cam is not None:
                     self._cam = cam
                     return
             except Exception:
-                self._cam = None
+                pass
+            if cam is not None:
+                try:
+                    cam.release()
+                except Exception:
+                    pass
+            self._cam = None
+            self._cam_streaming = False
         try:
             self._sct = mss.mss()
         except Exception:
@@ -601,16 +747,20 @@ class ScreenTrack(VideoStreamTrack):
         array = None
         if self._cam is not None:
             try:
-                current = self._cam.grab(copy=False, new_frame_only=False)
+                current = self._cam.grab(
+                    copy=self._cam_streaming, new_frame_only=False
+                )
                 if current is not None:
                     self._last_array = current
                 array = self._last_array
             except Exception:
+                cam = self._cam
+                self._cam = None
+                self._cam_streaming = False
                 try:
-                    self._cam.release()
+                    cam.release()
                 except Exception:
                     pass
-                self._cam = None
                 array = None
 
         if array is None:
@@ -651,7 +801,10 @@ class ScreenTrack(VideoStreamTrack):
         """Pace frames in real time and skip missed slots instead of bursting."""
         if self.readyState != "live":
             raise MediaStreamError
-        now = time.monotonic()
+        # time.monotonic() on Windows only ticks every 15.6 ms. Use the
+        # high-resolution performance counter and a thread sleep so 60 fps
+        # frames land near their deadline instead of in 15/31 ms steps.
+        now = time.perf_counter()
         if self._start_time is None:
             self._start_time = now
             self._next_deadline = now
@@ -661,8 +814,8 @@ class ScreenTrack(VideoStreamTrack):
                 self._next_deadline = now
         wait = self._next_deadline - now
         if wait > 0:
-            await asyncio.sleep(wait)
-        stamp = time.monotonic()
+            await asyncio.to_thread(time.sleep, wait)
+        stamp = time.perf_counter()
         timestamp = int((stamp - self._start_time) * VIDEO_CLOCK_RATE)
         if timestamp <= self._last_timestamp:
             timestamp = self._last_timestamp + 1
@@ -705,6 +858,7 @@ class ScreenTrack(VideoStreamTrack):
     def _release_capture(self) -> None:
         cam, sct = self._cam, self._sct
         self._cam = None
+        self._cam_streaming = False
         self._sct = None
         if cam is not None:
             try:
@@ -1120,10 +1274,26 @@ class InputController:
 # ---------------------------------------------------------------------------
 
 
+def _encode_relay_frame(frame: av.VideoFrame) -> tuple[str, int, int]:
+    """Encode one relay-stream frame as a base64 JPEG data payload."""
+    image = frame.to_image()
+    buffer = io.BytesIO()
+    image.save(buffer, format="JPEG", quality=55)
+    if buffer.tell() > 450_000:
+        buffer = io.BytesIO()
+        image.save(buffer, format="JPEG", quality=35)
+    payload = base64.b64encode(buffer.getvalue()).decode("ascii")
+    return payload, image.width, image.height
+
+
 class RelayAgent:
     def __init__(self, args: argparse.Namespace, key: str, device_id: str) -> None:
         self.server_url = args.server.rstrip("/")
-        self.transport = str(getattr(args, "transport", "ws") or "ws").strip().lower()
+        self.transport = str(getattr(args, "transport", "both") or "both").strip().lower()
+        if self.transport not in ("ws", "ntfy", "both"):
+            self.transport = "both"
+        self.use_ws = self.transport in ("ws", "both")
+        self.use_ntfy = self.transport in ("ntfy", "both")
         self.ntfy_mode = self.transport == "ntfy"
         self.ntfy_base = (
             str(
@@ -1134,7 +1304,7 @@ class RelayAgent:
             .strip()
             .rstrip("/")
         )
-        self.ntfy_topic = ntfy_topic_for_key(key) if self.ntfy_mode else ""
+        self.ntfy_topic = ntfy_topic_for_key(key) if self.use_ntfy else ""
         self.key = key
         self.device_id = device_id
         self.monitor_index = args.monitor
@@ -1176,9 +1346,20 @@ class RelayAgent:
         }
 
         self.ws: Any = None
+        self.ntfy_ws: Any = None
+        self.active_transport: Optional[str] = None
+        self._client_transports: dict[str, str] = {}
+        self._ntfy_publish_lock: Optional[asyncio.Lock] = None
         self.ice_servers: list[dict[str, Any]] = []
-        if self.ntfy_mode:
-            self.ice_servers = [{"urls": ["stun:stun.l.google.com:19302"]}]
+        if self.use_ntfy:
+            self.ice_servers = [
+                {
+                    "urls": [
+                        "stun:stun.l.google.com:19302",
+                        "stun:stun.cloudflare.com:3478",
+                    ]
+                }
+            ]
             turn_urls = [
                 value.strip()
                 for value in (os.environ.get("RELAY_TURN_URL") or "").split(",")
@@ -1242,48 +1423,36 @@ class RelayAgent:
         with urllib.request.urlopen(request, timeout=12) as response:
             response.read(1024)
 
-    async def send_ws(self, payload: dict[str, Any]) -> None:
-        if getattr(self, "ntfy_mode", False):
-            kind = payload.get("type")
-            envelope: Optional[dict[str, Any]] = None
-            if kind == "signal":
-                envelope = {
-                    "v": 1,
-                    "k": "signal",
-                    "from": self.device_id,
-                    "to": payload.get("target"),
-                    "data": payload.get("data"),
-                }
-            elif kind in ("register", "presence"):
-                envelope = {
-                    "v": 1,
-                    "k": "register",
-                    "from": self.device_id,
-                    "data": {
-                        "device": payload.get("device") or self.device,
-                        "busy": (
-                            bool(payload.get("busy"))
-                            if kind == "presence"
-                            else bool(self._busy)
-                        ),
-                        "iceServers": self.ice_servers,
-                    },
-                }
-            if envelope is None:
-                return
-            encoded = encode_ntfy_envelope(envelope)
-            if len(encoded.encode("utf-8")) > 3900:
-                log("Signal message is too large for the relay.")
-                return
-            try:
-                await asyncio.to_thread(self._publish_ntfy, encoded)
-            except Exception as exc:
-                now = time.monotonic()
-                if now - getattr(self, "_last_publish_warning", 0.0) > 5.0:
-                    self._last_publish_warning = now
-                    log(f"Relay publish warning: {exc.__class__.__name__}")
+    def _ws_enabled(self) -> bool:
+        return bool(getattr(self, "use_ws", not getattr(self, "ntfy_mode", False)))
+
+    def _ntfy_enabled(self) -> bool:
+        return bool(getattr(self, "use_ntfy", getattr(self, "ntfy_mode", False)))
+
+    def _remember_client_transport(self, client_id: str, transport: str) -> None:
+        transports = getattr(self, "_client_transports", None)
+        if not isinstance(transports, dict):
+            transports = {}
+            self._client_transports = transports
+        transports[client_id] = transport
+
+    def _transport_for_client(self, target: Any) -> str:
+        transports = getattr(self, "_client_transports", None)
+        if isinstance(target, str) and isinstance(transports, dict):
+            if target in transports:
+                return transports[target]
+        if (
+            isinstance(target, str)
+            and getattr(self, "active_client", None) == target
+            and getattr(self, "active_transport", None)
+        ):
+            return str(self.active_transport)
+        return "ws" if self._ws_enabled() else "ntfy"
+
+    async def _send_ws_socket(self, payload: dict[str, Any]) -> None:
+        if not self._ws_enabled():
             return
-        ws = self.ws
+        ws = getattr(self, "ws", None)
         if ws is None:
             return
         try:
@@ -1291,11 +1460,84 @@ class RelayAgent:
         except Exception:
             pass
 
+    async def _send_ntfy_payload(self, payload: dict[str, Any]) -> None:
+        if not self._ntfy_enabled():
+            return
+        kind = payload.get("type")
+        envelope: Optional[dict[str, Any]] = None
+        if kind == "signal":
+            envelope = {
+                "v": 1,
+                "k": "signal",
+                "from": self.device_id,
+                "to": payload.get("target"),
+                "data": payload.get("data"),
+            }
+        elif kind in ("register", "presence"):
+            envelope = {
+                "v": 1,
+                "k": "register",
+                "from": self.device_id,
+                "data": {
+                    "device": payload.get("device") or self.device,
+                    "busy": (
+                        bool(payload.get("busy"))
+                        if kind == "presence"
+                        else bool(self._busy)
+                    ),
+                    "iceServers": self.ice_servers,
+                },
+            }
+        if envelope is None:
+            return
+        encoded = encode_ntfy_envelope(envelope)
+        if len(encoded.encode("utf-8")) > 3900:
+            log("Signal message is too large for the relay.")
+            return
+        lock = getattr(self, "_ntfy_publish_lock", None)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._ntfy_publish_lock = lock
+        try:
+            async with lock:
+                await asyncio.to_thread(self._publish_ntfy, encoded)
+        except Exception as exc:
+            now = time.monotonic()
+            if now - getattr(self, "_last_publish_warning", 0.0) > 5.0:
+                self._last_publish_warning = now
+                log(f"Relay publish warning: {exc.__class__.__name__}")
+
+    async def send_ws(self, payload: dict[str, Any]) -> None:
+        """Send to the right signaling leg for each message or client."""
+        kind = payload.get("type")
+        if kind == "signal":
+            if self._transport_for_client(payload.get("target")) == "ntfy":
+                await self._send_ntfy_payload(payload)
+            else:
+                await self._send_ws_socket(payload)
+            return
+        if kind in ("register", "presence"):
+            if self._ws_enabled():
+                await self._send_ws_socket(payload)
+            if self._ntfy_enabled():
+                await self._send_ntfy_payload(payload)
+            return
+        if kind in ("pairingCodeRequest", "stopSession"):
+            await self._send_ws_socket(payload)
+            return
+        if self._ws_enabled():
+            await self._send_ws_socket(payload)
+        elif self._ntfy_enabled():
+            await self._send_ntfy_payload(payload)
+
     async def set_presence(self, busy: bool) -> None:
         if self._busy == busy:
             return
         self._busy = busy
-        await self.send_ws({"type": "presence", "busy": busy})
+        if self._ws_enabled() and getattr(self, "ws", None) is not None:
+            await self._send_ws_socket({"type": "presence", "busy": busy})
+        if self._ntfy_enabled() and getattr(self, "ntfy_ws", None) is not None:
+            await self._send_ntfy_payload({"type": "presence", "busy": busy})
 
     # -- host pairing and console controls ---------------------------------
 
@@ -1314,13 +1556,13 @@ class RelayAgent:
         log("")
 
     async def _send_pairing_code_request(self) -> None:
-        if self.ntfy_mode:
+        if not self._ws_enabled():
             log("Pairing codes need the Normal relay connection (ws).")
             return
         if self.ws is None:
             log("Not connected to the relay yet. Try again in a moment.")
             return
-        await self.send_ws({"type": "pairingCodeRequest"})
+        await self._send_ws_socket({"type": "pairingCodeRequest"})
 
     async def _stop_session_action(self) -> None:
         if self.active_client is None:
@@ -1328,8 +1570,8 @@ class RelayAgent:
         else:
             log("Stopping the active browser session...")
             await self.close_peer(notify=True, release_presence=True)
-        if not self.ntfy_mode and self.ws is not None:
-            await self.send_ws({"type": "stopSession"})
+        if self._ws_enabled() and self.ws is not None:
+            await self._send_ws_socket({"type": "stopSession"})
 
     def _run_on_loop(self, coro: Any, fallback_message: str) -> None:
         loop = self._loop
@@ -1457,7 +1699,10 @@ class RelayAgent:
                 log(f"ICE server skipped: {exc}")
         return servers
 
-    async def handle_offer(self, client_id: str, sdp: str) -> None:
+    async def handle_offer(
+        self, client_id: str, sdp: str, transport: str = "ws"
+    ) -> None:
+        self._remember_client_transport(client_id, transport)
         # A new offer always replaces the old session (retry or takeover).
         # Do not send "bye" to the same browser that is replacing its own link.
         notify = self.active_client is not None and self.active_client != client_id
@@ -1502,6 +1747,7 @@ class RelayAgent:
         self.video_track = track
         self.input = input_controller
         self.active_client = client_id
+        self.active_transport = transport
         self.ws_mode = False
         self._closing_peer = False
 
@@ -1528,8 +1774,10 @@ class RelayAgent:
             state = pc.connectionState
             if pc is not self.pc:
                 return
-            if state == "failed":
+            if state in ("failed", "closed"):
                 self._spawn(self.close_peer(notify=False, release_presence=True))
+            elif state == "disconnected":
+                self._spawn(self._close_if_disconnected(pc))
             elif state == "connected":
                 log("Peer link connected.")
 
@@ -1547,6 +1795,7 @@ class RelayAgent:
         if pc is not self.pc or pc.localDescription is None:
             return
 
+        self._show_control_notice()
         await self.send_ws(
             {
                 "type": "signal",
@@ -1564,7 +1813,12 @@ class RelayAgent:
         self, client_id: str, requested_fps: Any = None
     ) -> None:
         """Stream frames through the relay WebSocket when WebRTC cannot connect."""
-        if getattr(self, "ntfy_mode", False):
+        self._remember_client_transport(client_id, self._transport_for_client(client_id))
+        if (
+            self._transport_for_client(client_id) == "ntfy"
+            or not self._ws_enabled()
+            or self.ws is None
+        ):
             await self.send_ws(
                 {
                     "type": "signal",
@@ -1605,9 +1859,11 @@ class RelayAgent:
         self.video_track = track
         self.input = input_controller
         self.active_client = client_id
+        self.active_transport = "ws"
         self.ws_mode = True
         self._ws_ack.clear()
         self._ws_task = self._spawn(self._ws_frame_loop(client_id, track))
+        self._show_control_notice()
         await self.set_presence(True)
         log(
             f"Browser connected via relay stream. Streaming {track.target_size[0]}x{track.target_size[1]} "
@@ -1632,13 +1888,11 @@ class RelayAgent:
                 ):
                     break
 
-                image = frame.to_image()
-                buffer = io.BytesIO()
-                image.save(buffer, format="JPEG", quality=55)
-                if buffer.tell() > 450_000:
-                    buffer = io.BytesIO()
-                    image.save(buffer, format="JPEG", quality=35)
-                payload = base64.b64encode(buffer.getvalue()).decode("ascii")
+                # JPEG conversion and base64 are CPU-heavy. Keep them off the
+                # event loop so keyboard, mouse and pings stay responsive.
+                payload, width, height = await asyncio.to_thread(
+                    _encode_relay_frame, frame
+                )
 
                 self._ws_ack.clear()
                 await self.send_ws(
@@ -1648,8 +1902,8 @@ class RelayAgent:
                         "data": {
                             "type": "frame",
                             "image": payload,
-                            "width": image.width,
-                            "height": image.height,
+                            "width": width,
+                            "height": height,
                         },
                     }
                 )
@@ -1669,7 +1923,26 @@ class RelayAgent:
             ):
                 await self.close_peer(notify=False, release_presence=True)
 
+    def _show_control_notice(self) -> None:
+        show_control_notice(getattr(self, "monitor", None))
+
+    def _hide_control_notice(self) -> None:
+        hide_control_notice()
+
+    async def _close_if_disconnected(self, pc: Any) -> None:
+        try:
+            await asyncio.sleep(DISCONNECTED_GRACE_SECONDS)
+        except asyncio.CancelledError:
+            raise
+        if pc is self.pc and pc.connectionState in (
+            "disconnected",
+            "failed",
+            "closed",
+        ):
+            await self.close_peer(notify=False, release_presence=True)
+
     async def close_peer(self, notify: bool, release_presence: bool = True) -> None:
+        self._hide_control_notice()
         pc = self.pc
         channel = self.channel
         track = self.video_track
@@ -1687,6 +1960,7 @@ class RelayAgent:
         self.video_track = None
         self.input = None
         self.active_client = None
+        self.active_transport = None
         self.ws_mode = False
         self._ws_task = None
         self._ws_ack.set()
@@ -1723,7 +1997,7 @@ class RelayAgent:
 
         self._closing_peer = False
 
-        if notify and target and self.ws is not None:
+        if notify and target:
             await self.send_ws(
                 {
                     "type": "signal",
@@ -1853,17 +2127,19 @@ class RelayAgent:
             return
         kind = envelope.get("k")
         if kind == "hello":
-            await self.send_ws({"type": "register", "device": self.device})
+            await self._send_ntfy_payload({"type": "register", "device": self.device})
             return
         if kind == "signal" and envelope.get("to") == self.device_id:
             data = envelope.get("data")
             sender = envelope.get("from")
             if isinstance(data, dict) and isinstance(sender, str):
+                self._remember_client_transport(sender, "ntfy")
                 await self.handle_message(
-                    json.dumps({"type": "signal", "from": sender, "data": data})
+                    json.dumps({"type": "signal", "from": sender, "data": data}),
+                    transport="ntfy",
                 )
 
-    async def handle_message(self, raw: Any) -> None:
+    async def handle_message(self, raw: Any, transport: str = "ws") -> None:
         if isinstance(raw, bytes):
             return
         try:
@@ -1878,6 +2154,10 @@ class RelayAgent:
             servers = message.get("iceServers")
             if isinstance(servers, list):
                 self.ice_servers = [s for s in servers if isinstance(s, dict)]
+                if self._ntfy_enabled() and getattr(self, "ntfy_ws", None) is not None:
+                    await self._send_ntfy_payload(
+                        {"type": "register", "device": self.device}
+                    )
         elif kind == "pairingCode":
             code = message.get("code")
             if isinstance(code, str):
@@ -1892,11 +2172,12 @@ class RelayAgent:
             data = message.get("data")
             if not client_id or not isinstance(data, dict):
                 return
+            self._remember_client_transport(client_id, transport)
             signal_type = data.get("type")
             if signal_type == "offer":
                 sdp = data.get("sdp")
                 if isinstance(sdp, str) and sdp:
-                    await self.handle_offer(client_id, sdp)
+                    await self.handle_offer(client_id, sdp, transport=transport)
             elif signal_type == "stream":
                 await self.handle_ws_stream(client_id, data.get("fps"))
             elif signal_type == "bye":
@@ -1938,11 +2219,14 @@ class RelayAgent:
             f"Screen   {self.monitor['width']}x{self.monitor['height']} -> "
             f"{self.stream_size[0]}x{self.stream_size[1]} @ {self.start_fps} fps"
         )
-        relay_label = (
-            f"{self.ntfy_base} (ntfy relay)"
-            if self.ntfy_mode
-            else self.ws_url().split("?")[0]
-        )
+        if self._ws_enabled() and self._ntfy_enabled():
+            relay_label = (
+                f"{self.ws_url().split('?')[0]} + {self.ntfy_base} (Chromebook relay)"
+            )
+        elif self._ntfy_enabled():
+            relay_label = f"{self.ntfy_base} (ntfy relay)"
+        else:
+            relay_label = self.ws_url().split("?")[0]
         log(f"Relay    {relay_label}")
         log(
             "Privilege  "
@@ -1955,64 +2239,130 @@ class RelayAgent:
         log("Waiting for a browser to connect. Keep this window open. Press Ctrl+C to stop.")
         log("Console: type N + Enter for a new pairing code, S + Enter to stop the session.")
 
-        backoff = 2.0
+        ntfy_task: Optional[asyncio.Task[Any]] = None
         try:
-            while True:
-                try:
-                    async with ws_connect(
-                        self.ntfy_ws_url() if self.ntfy_mode else self.ws_url(),
-                        max_size=4 * 1024 * 1024,
-                        ping_interval=20,
-                        ping_timeout=20,
-                        close_timeout=3,
-                    ) as ws:
-                        self.ws = ws
-                        backoff = 2.0
-                        self._failed_connects = 0
-                        await self.send_ws({"type": "register", "device": self.device})
-                        if self.ntfy_mode:
-                            log(f"Connected to relay at {self.ntfy_base}. PC is online.")
-                        else:
-                            log(f"Connected to relay at {self.server_url}. PC is online.")
-                        self.warm_uia()
-                        async for raw in ws:
-                            if self.ntfy_mode:
-                                await self.handle_ntfy_event(raw)
-                            else:
-                                await self.handle_message(raw)
-                except AuthError as exc:
-                    log(str(exc))
-                    return 2
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    code = getattr(getattr(exc, "rcvd", None), "code", None)
-                    if code == 4001:
-                        log(
-                            "The relay server did not accept the access key. "
-                            "Check --key or RELAY_ACCESS_KEY."
-                        )
-                        return 2
-                    if code == 4002:
-                        log(
-                            "Another Relay agent is already running for this PC. "
-                            "Stop the old agent, then start this one again."
-                        )
-                        return 3
-                    self._failed_connects += 1
-                    if self._failed_connects == 1 or self._failed_connects % 5 == 0:
-                        log(
-                            f"Relay connection lost ({exc.__class__.__name__}). "
-                            f"Retrying in {backoff:.0f}s..."
-                        )
-                    await asyncio.sleep(backoff)
-                    backoff = min(backoff * 1.5, 12.0)
-                finally:
-                    self.ws = None
-                    if not self.ntfy_mode:
-                        await self.close_peer(notify=False, release_presence=False)
+            if self._ws_enabled() and self._ntfy_enabled():
+                ntfy_task = asyncio.create_task(self._run_ntfy_loop())
+                return await self._run_ws_loop()
+            if self._ws_enabled():
+                return await self._run_ws_loop()
+            return await self._run_ntfy_loop()
         finally:
+            if ntfy_task is not None and not ntfy_task.done():
+                ntfy_task.cancel()
+                try:
+                    await ntfy_task
+                except (asyncio.CancelledError, Exception):
+                    pass
             await self.close_peer(notify=False, release_presence=False)
+
+    async def _ntfy_heartbeat_loop(self) -> None:
+        while True:
+            await asyncio.sleep(NTFY_HEARTBEAT_SECONDS)
+            if getattr(self, "ntfy_ws", None) is None:
+                return
+            await self._send_ntfy_payload(
+                {"type": "register", "device": self.device}
+            )
+
+    async def _run_ws_loop(self) -> int:
+        backoff = 2.0
+        while True:
+            try:
+                async with ws_connect(
+                    self.ws_url(),
+                    max_size=4 * 1024 * 1024,
+                    ping_interval=20,
+                    ping_timeout=20,
+                    close_timeout=3,
+                ) as ws:
+                    self.ws = ws
+                    backoff = 2.0
+                    self._failed_connects = 0
+                    await self._send_ws_socket(
+                        {"type": "register", "device": self.device}
+                    )
+                    log(f"Connected to relay at {self.server_url}. PC is online.")
+                    self.warm_uia()
+                    async for raw in ws:
+                        await self.handle_message(raw)
+            except AuthError as exc:
+                log(str(exc))
+                return 2
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                code = getattr(getattr(exc, "rcvd", None), "code", None)
+                if code == 4001:
+                    log(
+                        "The relay server did not accept the access key. "
+                        "Check --key or RELAY_ACCESS_KEY."
+                    )
+                    return 2
+                if code == 4002:
+                    log(
+                        "Another Relay agent is already running for this PC. "
+                        "Stop the old agent, then start this one again."
+                    )
+                    return 3
+                self._failed_connects += 1
+                if self._failed_connects == 1 or self._failed_connects % 5 == 0:
+                    log(
+                        f"Relay connection lost ({exc.__class__.__name__}). "
+                        f"Retrying in {backoff:.0f}s..."
+                    )
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 1.5, 12.0)
+            finally:
+                self.ws = None
+                if getattr(self, "active_transport", None) != "ntfy":
+                    await self.close_peer(notify=False, release_presence=False)
+
+    async def _run_ntfy_loop(self) -> int:
+        backoff = 2.0
+        failed_connects = 0
+        while True:
+            heartbeat_task: Optional[asyncio.Task[Any]] = None
+            try:
+                async with ws_connect(
+                    self.ntfy_ws_url(),
+                    max_size=4 * 1024 * 1024,
+                    ping_interval=20,
+                    ping_timeout=20,
+                    close_timeout=3,
+                ) as ws:
+                    self.ntfy_ws = ws
+                    backoff = 2.0
+                    failed_connects = 0
+                    await self._send_ntfy_payload(
+                        {"type": "register", "device": self.device}
+                    )
+                    if self._ws_enabled():
+                        log(f"Chromebook relay online at {self.ntfy_base}.")
+                    else:
+                        log(f"Connected to relay at {self.ntfy_base}. PC is online.")
+                    heartbeat_task = asyncio.create_task(self._ntfy_heartbeat_loop())
+                    async for raw in ws:
+                        await self.handle_ntfy_event(raw)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                failed_connects += 1
+                if failed_connects == 1 or failed_connects % 5 == 0:
+                    log(
+                        f"Chromebook relay connection lost ({exc.__class__.__name__}). "
+                        f"Retrying in {backoff:.0f}s..."
+                    )
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 1.5, 12.0)
+            finally:
+                if heartbeat_task is not None:
+                    heartbeat_task.cancel()
+                    try:
+                        await heartbeat_task
+                    except (asyncio.CancelledError, Exception):
+                        pass
+                self.ntfy_ws = None
 
 
 # ---------------------------------------------------------------------------
@@ -2073,9 +2423,12 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--transport",
-        choices=["ws", "ntfy"],
-        default="ws",
-        help="Signaling transport: ws (local relay) or ntfy (default: ws)",
+        choices=["both", "ws", "ntfy"],
+        default="both",
+        help=(
+            "Signaling transport: both (default), ws (Normal relay only), "
+            "or ntfy (Chromebook relay only)"
+        ),
     )
     parser.add_argument(
         "--ntfy-server",
@@ -2177,7 +2530,7 @@ def main() -> int:
     try:
         already_online = (
             False
-            if getattr(args, "transport", "ws") == "ntfy"
+            if getattr(args, "transport", "both") == "ntfy"
             else asyncio.run(device_is_online(args.server, key, device_id))
         )
     except Exception:
@@ -2218,7 +2571,9 @@ def main() -> int:
     except KeyboardInterrupt:
         print()
         log("Stopped.")
-        return 0
+        code = 0
+    finally:
+        shutdown_control_notice()
     if code != 0:
         pause_on_error()
     return code

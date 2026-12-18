@@ -1,5 +1,5 @@
 # Relay local services supervisor.
-# Keeps the relay server, public tunnel, and host agent running on this PC.
+# Keeps the relay server, public tunnel, and host agent (Normal + Chromebook) running.
 # Started at logon by "Relay Services.vbs" in the user's Startup folder.
 
 $ErrorActionPreference = "Continue"
@@ -71,7 +71,19 @@ function Test-Relay {
 $relay = $null
 $tunnel = $null
 $agent = $null
-$ntfyAgent = $null
+
+# Adopt a tunnel left by an earlier supervisor so a restart keeps the same URL.
+try {
+  $existingTunnel = Get-CimInstance Win32_Process -Filter "Name='cloudflared.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -match 'cloudflared.*tunnel.*--url.*127\.0\.0\.1:8787' } |
+    Select-Object -First 1
+  if ($existingTunnel) {
+    $adopted = Get-Process -Id $existingTunnel.ProcessId -ErrorAction Stop
+    if (-not $adopted.HasExited) { $tunnel = $adopted }
+  }
+} catch {
+  $tunnel = $null
+}
 
 while ($true) {
   if ((-not $relay -or $relay.HasExited) -and -not (Test-Relay)) {
@@ -111,16 +123,9 @@ while ($true) {
 
   if (-not $agent -or $agent.HasExited) {
     $agent = Start-Service-Process -File $Python `
-      -Arguments @("agent/agent.py", "--server", $RelayUrl) `
+      -Arguments @("agent/agent.py", "--server", $RelayUrl, "--transport", "both") `
       -OutLog (Join-Path $LogDir "agent-ws.out.log") `
       -ErrLog (Join-Path $LogDir "agent-ws.err.log")
-  }
-
-  if (-not $ntfyAgent -or $ntfyAgent.HasExited) {
-    $ntfyAgent = Start-Service-Process -File $Python `
-      -Arguments @("agent/agent.py", "--server", $NtfyUrl, "--transport", "ntfy") `
-      -OutLog (Join-Path $LogDir "agent-ntfy.out.log") `
-      -ErrLog (Join-Path $LogDir "agent-ntfy.err.log")
   }
 
   Start-Sleep -Seconds 2

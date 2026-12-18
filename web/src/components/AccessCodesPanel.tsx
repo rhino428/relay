@@ -465,7 +465,6 @@ export function AccessCodesPanel({
                   value={newUsername}
                   onChange={(event) => setNewUsername(event.target.value)}
                   placeholder="username"
-                  maxLength={32}
                   autoCapitalize="none"
                 />
               </div>

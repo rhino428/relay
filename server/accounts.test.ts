@@ -277,6 +277,42 @@ describe("personal access codes and themes", () => {
   });
 });
 
+describe("access usernames", () => {
+  test("allows short and very long usernames with the allowed characters", async () => {
+    const short = await store.createAccessUser({
+      displayName: "JJ",
+      username: "jj",
+    });
+    expect(short.username).toBe("jj");
+
+    const one = await store.createAccessUser({
+      displayName: "One",
+      username: "J",
+    });
+    expect(one.username).toBe("J");
+
+    const longName = `${"a".repeat(200)}.dots-dashes_underscores`;
+    const long = await store.createAccessUser({
+      displayName: "Long Name",
+      username: longName,
+    });
+    expect(long.username).toBe(longName);
+
+    const generated = await store.createAccessUser({ displayName: "Auto Name" });
+    expect(generated.username.length).toBeGreaterThan(0);
+
+    for (const bad of ["has space", "bad!", "caf\u00e9"]) {
+      await expect(
+        store.createAccessUser({ displayName: "Bad", username: bad }),
+      ).rejects.toMatchObject({
+        code: "invalid_username",
+        message:
+          "Username can only use letters, numbers, dots, dashes, and underscores.",
+      });
+    }
+  });
+});
+
 describe("host pairing codes", () => {
   test("a host code pairs a user and a new code revokes old pairings", async () => {
     const theo = await store.ensureSeedUser({

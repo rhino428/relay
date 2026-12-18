@@ -62,6 +62,7 @@ export default function App() {
     subscribe,
     sendSignal,
     reconnect,
+    notePairedDevice,
   } = useRelaySocket(key, mode);
 
   useEffect(() => {
@@ -145,7 +146,7 @@ export default function App() {
       setTheme(next);
       applyTheme(next);
       saveTheme(next, key);
-      if (user && key && mode !== "chromebook") {
+      if (user && key) {
         void saveThemePreference(key, next)
           .then((result) => {
             appliedUserThemeRef.current = `${result.user.id}:${result.user.theme}`;
@@ -153,7 +154,7 @@ export default function App() {
           .catch(() => undefined);
       }
     },
-    [key, mode, user],
+    [key, user],
   );
 
   const handleOwnCodeChanged = useCallback(
@@ -211,6 +212,7 @@ export default function App() {
       onModeChange={handleModeChange}
       onThemeChange={handleThemeChange}
       onOwnCodeChanged={handleOwnCodeChanged}
+      onPairedDevice={notePairedDevice}
       onConnect={(device) => setActiveDevice(device)}
       onLock={handleLock}
     />
