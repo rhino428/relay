@@ -270,8 +270,22 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
             for (const id of ntfyDevices.keys()) pushNtfyDevice(id);
           }
         } else {
-          // If the relay API is unreachable, Chromebook mode can still link
-          // through ntfy with hosts that share the same access code.
+          // If the relay API is unreachable, show cached paired PCs so their
+          // device topics stay subscribed and they can reconnect through ntfy.
+          for (const [id, base] of pairedDevices) {
+            seen.add(id);
+            const record = onlineRecord(id);
+            result.push(
+              record
+                ? {
+                    ...base,
+                    ...record.device,
+                    online: true,
+                    busy: record.busy,
+                  }
+                : { ...base, online: false, busy: false },
+            );
+          }
           for (const id of ntfyDevices.keys()) pushNtfyDevice(id);
         }
 
@@ -498,6 +512,7 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
           currentIsOwner = false;
           setUser(null);
           setIsOwner(false);
+          syncDeviceTopics();
           publishDevices();
           return true;
         }
