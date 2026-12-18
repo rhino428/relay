@@ -155,6 +155,7 @@ export function AccessCodesPanel({
   };
 
   const startEdit = (entry: UserInfo) => {
+    if (deletingId) return;
     setEditingId(entry.id);
     setConfirmingId(null);
     setDraftCode(entry.accessCode);
@@ -163,6 +164,7 @@ export function AccessCodesPanel({
   };
 
   const startDelete = (entry: UserInfo) => {
+    if (deletingId) return;
     setConfirmingId(entry.id);
     setEditingId(null);
     setAdminError(null);
@@ -204,7 +206,7 @@ export function AccessCodesPanel({
     try {
       await deleteUser(accessKey, entry.id);
       setUsers((current) => current.filter((item) => item.id !== entry.id));
-      setConfirmingId(null);
+      setConfirmingId((current) => (current === entry.id ? null : current));
       if (editingId === entry.id) setEditingId(null);
       setAdminNotice(
         `Deleted access for ${entry.displayName}. Their access code no longer works.`,
@@ -394,7 +396,7 @@ export function AccessCodesPanel({
                       <button
                         type="button"
                         className="btn btn--ghost btn--sm"
-                        disabled={deletingId === entry.id}
+                        disabled={deletingId !== null}
                         onClick={() => setConfirmingId(null)}
                       >
                         Cancel
@@ -410,6 +412,7 @@ export function AccessCodesPanel({
                     <button
                       type="button"
                       className="btn btn--ghost btn--sm"
+                      disabled={deletingId !== null}
                       onClick={() => startEdit(entry)}
                     >
                       <KeyRound size={14} />
@@ -419,6 +422,7 @@ export function AccessCodesPanel({
                       <button
                         type="button"
                         className="btn btn--danger btn--sm"
+                        disabled={deletingId !== null}
                         onClick={() => startDelete(entry)}
                         aria-label={`Delete access for ${entry.displayName}`}
                       >

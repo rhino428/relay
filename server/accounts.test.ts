@@ -237,7 +237,7 @@ describe("personal access codes and themes", () => {
     });
     store.registerDevice({ deviceId: "pc-bob-own123", info: {} });
     const pairing = store.createPairingCode("pc-bob-own123");
-    store.claimPairingCode(pairing.code, bob.id);
+    const claimed = store.claimPairingCode(pairing.code, bob.id);
     expect(store.getDevice("pc-bob-own123")?.ownerUserId).toBe(bob.id);
     store.shareDevice(bob.id, "pc-bob-own123", { userId: joined.user.id });
     expect(store.getDeviceAccess(joined.user.id, "pc-bob-own123")).toBe(
@@ -255,7 +255,17 @@ describe("personal access codes and themes", () => {
     expect(store.getDeviceAccess(bob.id, "pc-shared-123")).toBeNull();
     expect(store.getDeviceAccess(joined.user.id, "pc-bob-own123")).toBeNull();
     expect(store.getDevice("pc-bob-own123")?.ownerUserId).toBeNull();
+    expect(store.getDevice("pc-bob-own123")?.pairedAt).toBeNull();
     expect(store.getDevice("pc-shared-123")).not.toBeNull();
+
+    // The host PC keeps its device token and stays registered after the user
+    // who paired it loses access.
+    const reconnect = store.registerDevice({
+      deviceId: "pc-bob-own123",
+      info: {},
+      deviceToken: claimed.token,
+    });
+    expect(reconnect.device.ownerUserId).toBeNull();
 
     const signedOut = store.deleteAccessUser(joined.user.id);
     expect(signedOut.id).toBe(joined.user.id);
