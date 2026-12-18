@@ -12,6 +12,7 @@
     "typecheck": "bun ./node_modules/typescript/bin/tsc --noEmit"
   },
   "dependencies": {
+    "@capacitor/android": "^7",
     "@capacitor/cli": "^7",
     "@capacitor/core": "^7",
     "@capacitor/ios": "^7",

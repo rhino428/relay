@@ -147,6 +147,45 @@ access code. A shared PC appears this way after its host has reached the relay
 server once to learn the user list. A new pairing code (`N` on the host) closes
 old Chromebook links too.
 
+### Android phones and Meta Quest
+
+`Relay-android.apk` is the Relay app for Android phones, tablets and Meta
+Quest headsets. It needs Android 6 or newer. The same file works on every
+Android device; it includes no native code, so it runs on both phone chips
+and Quest headsets.
+
+- **Android phone or tablet:** Download `Relay-android.apk` from the
+  **Downloads** panel or copy it from `release/`. Open the file on the device
+  and allow installs from this source when Android asks.
+- **Meta Quest:** Install the APK with SideQuest (drag it into the SideQuest
+  window, or use **Install APK from folder**), or run
+  `adb install release/Relay-android.apk`. The app shows in the Quest app
+  library as a 2D panel app. Point the controller at the panel to use it.
+
+The app opens on the **Normal** tab. If the relay server is blocked on that
+network, switch to the **Chromebook** tab inside the app.
+
+To build the APK, use JDK 21 and an Android SDK with platform 35:
+
+```sh
+bun install
+VITE_BASE=./ VITE_RELAY_URL=https://boots-guests-milton-graduated.trycloudflare.com \
+  bun run build
+bun x cap sync android
+cd android && ./gradlew assembleRelease
+```
+
+The signed APK is written to
+`android/app/build/outputs/apk/release/app-release.apk`. The build reads the
+signing key from `android/keystore.properties` (not in git). Without that
+file, Gradle writes an unsigned APK that devices will not install. Keep
+`android/relay-release.jks` and `android/keystore.properties` in a safe place:
+the device needs the same key to install a newer APK over an older one.
+
+The manifest adds the Meta Quest 2D app category
+(`com.oculus.intent.category.2D`) and focus-aware metadata, and marks the
+touchscreen as optional so the same APK installs on Quest headsets.
+
 ### Themes
 
 The **Themes** tab at the top opens one small panel with a button for every
@@ -181,12 +220,12 @@ Your choice is saved on your account and for your access code in this browser.
 - On the host PC window, type `N` + Enter to randomize the pairing code. This
   also stops the active session and removes old pairings. Type `S` + Enter to
   stop the active session without changing the code.
-- After sign-in, the website **Downloads** panel shows only two files:
-  `Relay-unsigned.ipa` and `Relay-Share.zip`. The relay server sends these
-  files only after it accepts the access code. The page shows no download
-  links before sign-in. Both downloads contain no access codes and no
-  `access-codes.txt` file. `Relay-Pack.zip` stays private because it contains
-  `.env`.
+- After sign-in, the website **Downloads** panel shows only three files:
+  `Relay-unsigned.ipa`, `Relay-android.apk` and `Relay-Share.zip`. The relay
+  server sends these files only after it accepts the access code. The page
+  shows no download links before sign-in. All three downloads contain no
+  access codes and no `access-codes.txt` file. `Relay-Pack.zip` stays private
+  because it contains `.env`.
 - Only the relay owner can see the user list and add, change or delete
   personal access codes. Regular users cannot delete codes. When the owner
   adds a person, the optional username can use letters, numbers, dots,
@@ -364,6 +403,7 @@ web/
     lib/format.ts
     styles.css
 scripts/dev.ts        starts relay + Vite
+android/              Capacitor Android project (phone + Meta Quest APK)
 .env.example
 vite.config.ts
 package.json

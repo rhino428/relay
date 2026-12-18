@@ -919,6 +919,7 @@ const API_HEADERS: Record<string, string> = {
 
 const PUBLIC_DOWNLOADS = [
   "Relay-unsigned.ipa",
+  "Relay-android.apk",
   "Relay-Share.zip",
 ] as const;
 
@@ -926,6 +927,7 @@ const DOWNLOAD_CONTENT_TYPES: Record<string, string> = {
   ".zip": "application/zip",
   ".exe": "application/octet-stream",
   ".ipa": "application/octet-stream",
+  ".apk": "application/vnd.android.package-archive",
 };
 
 function apiJson(data: unknown, status = 200): Response {

@@ -5,6 +5,7 @@ import {
   LoaderCircle,
   Package,
   Smartphone,
+  Tablet,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { downloadFile, listDownloads } from "../lib/api";
@@ -17,7 +18,11 @@ type DownloadMeta = {
   icon: typeof Package;
 };
 
-const DOWNLOAD_ORDER = ["Relay-unsigned.ipa", "Relay-Share.zip"];
+const DOWNLOAD_ORDER = [
+  "Relay-unsigned.ipa",
+  "Relay-android.apk",
+  "Relay-Share.zip",
+];
 
 const DOWNLOAD_META: Record<string, DownloadMeta> = {
   "Relay-unsigned.ipa": {
@@ -26,6 +31,13 @@ const DOWNLOAD_META: Record<string, DownloadMeta> = {
     description:
       "Unsigned iPhone app. Install it with Sideloadly or AltStore using your Apple ID.",
     icon: Smartphone,
+  },
+  "Relay-android.apk": {
+    title: "Relay for Android",
+    tag: "Android + Quest",
+    description:
+      "App for Android phones, tablets and Meta Quest headsets. Open this file on the device to install it.",
+    icon: Tablet,
   },
   "Relay-Share.zip": {
     title: "Relay Share Pack",
@@ -134,9 +146,9 @@ export function DownloadsPanel({ accessKey }: DownloadsPanelProps) {
         </span>
       </div>
       <p className="panel__lede">
-        Download the iPhone app and the share pack for Windows. These two
-        files are available because you signed in. Keep your access code
-        private.
+        Download the iPhone app, the Android app and the share pack for
+        Windows. These files are available because you signed in. Keep your
+        access code private.
       </p>
 
       {loading ? (
