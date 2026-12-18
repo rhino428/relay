@@ -1065,6 +1065,10 @@ a {
   animation: rise 0.7s 0.08s cubic-bezier(0.2, 0.7, 0.2, 1) both;
 }
 
+.computers__pairing {
+  margin-bottom: 24px;
+}
+
 .section-head {
   display: flex;
   align-items: flex-end;

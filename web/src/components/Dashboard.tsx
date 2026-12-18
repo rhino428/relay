@@ -102,6 +102,21 @@ export function Dashboard({
   };
   const setupVisible = !hasDevices || setupOpen;
   const onlineCount = devices.filter((device) => device.online).length;
+  // On a blocked school network the API cannot supply the user or device list.
+  // Show the pairing form right under the computers heading so it is easy to find.
+  const pairingFirst = mode === "chromebook" && !isOwner;
+  const pairingPanel = (
+    <PairingPanel
+      accessKey={accessKey}
+      user={user}
+      isOwner={isOwner}
+      mode={mode}
+      devices={devices}
+      onPaired={onPairedDevice}
+      onPairLocal={onPairLocal}
+      onConnect={onConnect}
+    />
+  );
 
   return (
     <div className="dashboard">
@@ -240,6 +255,10 @@ export function Dashboard({
             ) : null}
           </div>
 
+          {pairingFirst ? (
+            <div className="computers__pairing">{pairingPanel}</div>
+          ) : null}
+
           {hasDevices ? (
             <div className="device-grid">
               {devices.map((device) => (
@@ -269,18 +288,9 @@ export function Dashboard({
         </section>
 
         <section className="prefs" aria-label="Pairing, appearance and access">
-          <div className="prefs__grid">
-            <PairingPanel
-              accessKey={accessKey}
-              user={user}
-              isOwner={isOwner}
-              mode={mode}
-              devices={devices}
-              onPaired={onPairedDevice}
-              onPairLocal={onPairLocal}
-              onConnect={onConnect}
-            />
-          </div>
+          {!pairingFirst ? (
+            <div className="prefs__grid">{pairingPanel}</div>
+          ) : null}
 
           <AccessCodesPanel
             accessKey={accessKey}

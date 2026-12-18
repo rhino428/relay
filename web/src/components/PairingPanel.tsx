@@ -104,7 +104,8 @@ export function PairingPanel({
       <p className="panel__lede">
         Open Relay Agent on the host PC. It shows a pairing code in its window.
         Type that code here. Relay saves the PC for your access code, so you
-        only need to pair once.
+        only need to pair once. On a school Chromebook, this still works when
+        the relay server is blocked.
       </p>
 
       {!canPair ? (
