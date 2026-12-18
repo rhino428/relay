@@ -29,6 +29,7 @@ export type Device = {
   online: boolean;
   busy: boolean;
   permission?: "owner" | "control" | "view";
+  ntfyTopic?: string | null;
 };
 
 export type ConnectionStatus =

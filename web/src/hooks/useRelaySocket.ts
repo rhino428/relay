@@ -72,6 +72,16 @@ function cleanIceServers(value: unknown): IceServer[] {
   });
 }
 
+function iceHasTurn(servers: IceServer[]): boolean {
+  return servers.some((server) => {
+    const urls = Array.isArray(server.urls) ? server.urls : [server.urls];
+    return urls.some((url) => {
+      const value = url.toLowerCase();
+      return value.startsWith("turn:") || value.startsWith("turns:");
+    });
+  });
+}
+
 function makeClientId(): string {
   if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
   return `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -90,6 +100,8 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
   const listenersRef = useRef<Set<SignalListener>>(new Set());
   const ntfyClientIdRef = useRef<string>("");
   const ntfyTopicRef = useRef<string>("");
+  const ntfyDeviceTopicsRef = useRef<Map<string, string>>(new Map());
+  const ntfyOpenTopicsRef = useRef<Set<string>>(new Set());
   const ntfyRefreshRef = useRef<(() => void) | null>(null);
   const ntfyNotePairedRef = useRef<((device: Device) => void) | null>(null);
   const sendQueueRef = useRef<Promise<void>>(Promise.resolve());
@@ -129,6 +141,12 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
         string,
         { device: Device; busy: boolean; lastSeen: number }
       >();
+      const extraSockets = new Map<string, WebSocket>();
+      const extraRetryTimers = new Map<string, number>();
+      const desiredTopics = new Set<string>();
+      const openTopics = new Set<string>();
+      ntfyDeviceTopicsRef.current = new Map();
+      ntfyOpenTopicsRef.current = openTopics;
       if (!ntfyClientIdRef.current) ntfyClientIdRef.current = makeClientId();
       const clientId = ntfyClientIdRef.current;
       setClientId(clientId);
@@ -206,6 +224,7 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
                 pairedDevices.set(device.id, device);
               }
             }
+            syncDeviceTopics();
             publishDevices();
           } catch (err) {
             if (
@@ -235,6 +254,7 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
           ...device,
           online: false,
         });
+        syncDeviceTopics();
         publishDevices();
         refreshPairedDevices();
       };
@@ -242,15 +262,108 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
       ntfyRefreshRef.current = refreshPairedDevices;
       ntfyNotePairedRef.current = notePairedDevice;
 
-      const publishEnvelope = (envelope: RelayEnvelope) => {
-        const activeTopic = topic || ntfyTopicRef.current;
-        if (!activeTopic) return;
+      const publishEnvelopeTo = (
+        targetTopic: string,
+        envelope: RelayEnvelope,
+      ) => {
+        if (!targetTopic) return;
         sendQueueRef.current = sendQueueRef.current
           .then(async () => {
             const encoded = await encodeNtfyEnvelope(envelope);
-            await publishNtfyEnvelope(ntfyHttpBase, activeTopic, encoded);
+            await publishNtfyEnvelope(ntfyHttpBase, targetTopic, encoded);
           })
           .catch(() => {});
+      };
+
+      const publishEnvelope = (envelope: RelayEnvelope) => {
+        const activeTopic = topic || ntfyTopicRef.current;
+        if (!activeTopic) return;
+        publishEnvelopeTo(activeTopic, envelope);
+      };
+
+      const subscribeTopic = (targetTopic: string) => {
+        if (stopped || !targetTopic || targetTopic === ntfyTopicRef.current) return;
+        if (!desiredTopics.has(targetTopic) || extraSockets.has(targetTopic)) return;
+        let socket: WebSocket;
+        try {
+          socket = new WebSocket(
+            `${ntfyWsBase}/${encodeURIComponent(targetTopic)}/ws`,
+          );
+        } catch {
+          return;
+        }
+        extraSockets.set(targetTopic, socket);
+        let helloAgain: number | undefined;
+        const current = socket;
+        current.onopen = () => {
+          if (stopped || extraSockets.get(targetTopic) !== current) return;
+          openTopics.add(targetTopic);
+          publishEnvelopeTo(targetTopic, { v: 1, k: "hello", from: clientId });
+          helloAgain = window.setTimeout(() => {
+            if (
+              !stopped &&
+              extraSockets.get(targetTopic) === current &&
+              current.readyState === WebSocket.OPEN
+            ) {
+              publishEnvelopeTo(targetTopic, { v: 1, k: "hello", from: clientId });
+            }
+          }, 1200);
+        };
+        current.onmessage = (event) => {
+          if (stopped || extraSockets.get(targetTopic) !== current) return;
+          const raw = String(event.data);
+          messageQueue = messageQueue.then(() => handleRaw(raw)).catch(() => {});
+        };
+        current.onclose = () => {
+          if (helloAgain !== undefined) window.clearTimeout(helloAgain);
+          openTopics.delete(targetTopic);
+          if (extraSockets.get(targetTopic) === current) {
+            extraSockets.delete(targetTopic);
+          }
+          if (stopped || !desiredTopics.has(targetTopic)) return;
+          const timer = window.setTimeout(() => {
+            extraRetryTimers.delete(targetTopic);
+            if (!stopped && desiredTopics.has(targetTopic)) {
+              subscribeTopic(targetTopic);
+            }
+          }, 3000);
+          extraRetryTimers.set(targetTopic, timer);
+        };
+        current.onerror = () => {
+          // onclose follows and schedules a retry.
+        };
+      };
+
+      const syncDeviceTopics = () => {
+        if (stopped) return;
+        const desired = new Set<string>();
+        const nextDeviceTopics = new Map<string, string>();
+        for (const [id, device] of pairedDevices) {
+          const rawTopic = device.ntfyTopic;
+          if (typeof rawTopic !== "string" || !rawTopic) continue;
+          nextDeviceTopics.set(id, rawTopic);
+          if (rawTopic !== ntfyTopicRef.current) desired.add(rawTopic);
+        }
+        ntfyDeviceTopicsRef.current = nextDeviceTopics;
+        desiredTopics.clear();
+        for (const value of desired) desiredTopics.add(value);
+        for (const [value, ws] of Array.from(extraSockets.entries())) {
+          if (desiredTopics.has(value)) continue;
+          extraSockets.delete(value);
+          openTopics.delete(value);
+          try {
+            ws.close();
+          } catch {
+            // The socket was already closed.
+          }
+        }
+        for (const value of Array.from(extraRetryTimers.keys())) {
+          if (desiredTopics.has(value)) continue;
+          const timer = extraRetryTimers.get(value);
+          if (timer !== undefined) window.clearTimeout(timer);
+          extraRetryTimers.delete(value);
+        }
+        for (const value of desiredTopics) subscribeTopic(value);
       };
 
       const scheduleRetry = () => {
@@ -300,6 +413,7 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
             }
             // Keep ntfy linking usable if the device list request fails.
           }
+          syncDeviceTopics();
           publishDevices();
           return true;
         } catch (err) {
@@ -355,11 +469,14 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
           }
           const received = cleanIceServers(record.iceServers);
           if (received.length > 0) {
-            setIceServers((current) =>
-              JSON.stringify(current) === JSON.stringify(received)
+            setIceServers((current) => {
+              // Never let a STUN-only host registration remove the TURN relay
+              // settings that the relay server gave this browser.
+              if (iceHasTurn(current) && !iceHasTurn(received)) return current;
+              return JSON.stringify(current) === JSON.stringify(received)
                 ? current
-                : received,
-            );
+                : received;
+            });
           }
           const base = pairedDevices.get(candidate.id);
           const next = {
@@ -408,6 +525,7 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
             welcomed = true;
             failures = 0;
             socketOpen = true;
+            openTopics.add(topic);
             setStatus("connected");
             setClientId(clientId);
             publishEnvelope({ v: 1, k: "hello", from: clientId });
@@ -427,6 +545,7 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
           socket.onclose = () => {
             if (stopped || activeSocket !== socket) return;
             socketOpen = false;
+            openTopics.delete(topic);
             if (helloTimer !== undefined) {
               window.clearTimeout(helloTimer);
               helloTimer = undefined;
@@ -467,6 +586,22 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
           }
         }
         if (wsRef.current === activeSocket) wsRef.current = null;
+        for (const timer of extraRetryTimers.values()) window.clearTimeout(timer);
+        extraRetryTimers.clear();
+        for (const ws of extraSockets.values()) {
+          ws.onmessage = null;
+          ws.onclose = null;
+          ws.onerror = null;
+          try {
+            ws.close();
+          } catch {
+            // The socket was already closed.
+          }
+        }
+        extraSockets.clear();
+        openTopics.clear();
+        desiredTopics.clear();
+        ntfyDeviceTopicsRef.current = new Map();
         ntfyTopicRef.current = "";
         ntfyRefreshRef.current = null;
         ntfyNotePairedRef.current = null;
@@ -620,8 +755,16 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
   const sendSignal = useCallback((target: string, data: SignalData) => {
     const socket = wsRef.current;
     if (isNtfyMode(mode)) {
-      const topic = ntfyTopicRef.current;
-      if (!socket || socket.readyState !== WebSocket.OPEN || !topic) return false;
+      const primaryTopic = ntfyTopicRef.current;
+      const topic = ntfyDeviceTopicsRef.current.get(target) || primaryTopic;
+      if (
+        !socket ||
+        socket.readyState !== WebSocket.OPEN ||
+        !primaryTopic ||
+        !ntfyOpenTopicsRef.current.has(topic)
+      ) {
+        return false;
+      }
       const envelope: RelayEnvelope = {
         v: 1,
         k: "signal",

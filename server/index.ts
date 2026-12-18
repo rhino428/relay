@@ -1,5 +1,5 @@
 import type { ServerWebSocket } from "bun";
-import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, resolve, sep } from "node:path";
 import {
@@ -312,6 +312,20 @@ function storedDevice(
   };
 }
 
+function ntfyTopicForPairingCode(code: string): string | null {
+  const normalized = code.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (!normalized) return null;
+  const digest = createHash("sha256")
+    .update(`relay-device-v1:${normalized}`)
+    .digest("hex");
+  return `relay-d-${digest.slice(0, 32)}`;
+}
+
+function deviceNtfyTopic(deviceId: string): string | null {
+  const hostCode = store.getHostCode(deviceId);
+  return hostCode ? ntfyTopicForPairingCode(hostCode) : null;
+}
+
 function storedDevicesForAuth(auth: { master: boolean; user: User | null }) {
   const items = auth.user
     ? store.listDevicesForUser(auth.user.id)
@@ -320,6 +334,7 @@ function storedDevicesForAuth(auth: { master: boolean; user: User | null }) {
       : [];
   return items.map((item) => ({
     ...storedDevice(item.id, item.info, false, false),
+    ntfyTopic: deviceNtfyTopic(item.id),
     permission: item.permission,
   }));
 }
@@ -929,7 +944,10 @@ async function handleApi(request: Request, url: URL, ip: string): Promise<Respon
       const entry = agents.get(device.id);
       return apiJson({
         ok: true,
-        device: storedDevice(device.id, device.info, Boolean(entry), entry?.busy ?? false),
+        device: {
+          ...storedDevice(device.id, device.info, Boolean(entry), entry?.busy ?? false),
+          ntfyTopic: deviceNtfyTopic(device.id),
+        },
       });
     } catch (err) {
       return apiError(err);

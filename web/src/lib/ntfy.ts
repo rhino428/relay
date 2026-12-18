@@ -23,15 +23,25 @@ export function normalizeRelayKey(value: string): string {
   return out;
 }
 
-export async function deriveNtfyTopic(key: string): Promise<string> {
-  const normalized = normalizeRelayKey(key);
-  const bytes = encoder.encode(`relay-v1:${normalized}`);
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(value));
   let hex = "";
   for (const byte of new Uint8Array(digest)) {
     hex += byte.toString(16).padStart(2, "0");
   }
-  return `relay-${hex.slice(0, 32)}`;
+  return hex;
+}
+
+export async function deriveNtfyTopic(key: string): Promise<string> {
+  const normalized = normalizeRelayKey(key);
+  return `relay-${(await sha256Hex(`relay-v1:${normalized}`)).slice(0, 32)}`;
+}
+
+export async function deriveNtfyDeviceTopic(
+  pairingCode: string,
+): Promise<string> {
+  const normalized = normalizeRelayKey(pairingCode);
+  return `relay-d-${(await sha256Hex(`relay-device-v1:${normalized}`)).slice(0, 32)}`;
 }
 
 function bytesToBase64Url(bytes: Uint8Array): string {

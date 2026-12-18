@@ -138,6 +138,13 @@ and one pairing code work from either tab. On a PC set up earlier, replace the
 old `Relay-Host` folder or `Relay-Agent.exe` with the new one from
 `Relay-Share.zip` so the PC accepts Chromebook links.
 
+In Chromebook mode, you can pair a shared PC that uses a different access code.
+After you enter its pairing code, the site uses a private channel tied to that
+pairing code. Pairing still needs the relay server to save the PC. If the relay
+server is blocked but ntfy is open, Chromebook mode can still find and connect
+PCs that use the same access code as the browser. A new pairing code (`N` on
+the host) closes old Chromebook links too.
+
 ### Themes
 
 Every user can pick a theme: Sky, Midnight, Forest or Sunset. The choice is

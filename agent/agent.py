@@ -226,6 +226,14 @@ def ntfy_topic_for_key(key: str) -> str:
     return f"relay-{digest[:32]}"
 
 
+def ntfy_topic_for_pairing_code(code: str) -> str:
+    normalized = normalize_relay_key(code)
+    digest = hashlib.sha256(
+        f"relay-device-v1:{normalized}".encode("utf-8")
+    ).hexdigest()
+    return f"relay-d-{digest[:32]}"
+
+
 def encode_ntfy_envelope(envelope: dict[str, Any]) -> str:
     raw = json.dumps(envelope, separators=(",", ":")).encode("utf-8")
     compressed = gzip.compress(raw)
@@ -1305,6 +1313,7 @@ class RelayAgent:
             .rstrip("/")
         )
         self.ntfy_topic = ntfy_topic_for_key(key) if self.use_ntfy else ""
+        self.ntfy_device_topic = ""
         self.key = key
         self.device_id = device_id
         self.monitor_index = args.monitor
@@ -1347,8 +1356,11 @@ class RelayAgent:
 
         self.ws: Any = None
         self.ntfy_ws: Any = None
+        self.ntfy_device_ws: Any = None
+        self._ntfy_device_task: Optional[asyncio.Task[Any]] = None
         self.active_transport: Optional[str] = None
         self._client_transports: dict[str, str] = {}
+        self._client_topics: dict[str, str] = {}
         self._ntfy_publish_lock: Optional[asyncio.Lock] = None
         self.ice_servers: list[dict[str, Any]] = []
         if self.use_ntfy:
@@ -1405,17 +1417,34 @@ class RelayAgent:
             f"?role=agent&key={quote(self.key, safe='')}"
         )
 
-    def ntfy_ws_url(self) -> str:
+    def ntfy_ws_url_for(self, topic: str) -> str:
         base = self.ntfy_base
         if base.startswith("https://"):
             base = "wss://" + base[len("https://") :]
         elif base.startswith("http://"):
             base = "ws://" + base[len("http://") :]
-        return f"{base}/{quote(self.ntfy_topic, safe='')}/ws"
+        return f"{base}/{quote(topic, safe='')}/ws"
+
+    def ntfy_ws_url(self) -> str:
+        return self.ntfy_ws_url_for(self.ntfy_topic)
 
     def _publish_ntfy(self, encoded: str) -> None:
         request = urllib.request.Request(
             f"{self.ntfy_base}/{quote(self.ntfy_topic, safe='')}",
+            data=encoded.encode("utf-8"),
+            headers={"Content-Type": "text/plain; charset=utf-8"},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=12) as response:
+            response.read(1024)
+
+    def _publish_ntfy_topic(self, encoded: str, topic: Optional[str] = None) -> None:
+        active = (topic or getattr(self, "ntfy_topic", "")).strip()
+        if not active or active == getattr(self, "ntfy_topic", ""):
+            self._publish_ntfy(encoded)
+            return
+        request = urllib.request.Request(
+            f"{self.ntfy_base}/{quote(active, safe='')}",
             data=encoded.encode("utf-8"),
             headers={"Content-Type": "text/plain; charset=utf-8"},
             method="POST",
@@ -1448,6 +1477,14 @@ class RelayAgent:
         ):
             return str(self.active_transport)
         return "ws" if self._ws_enabled() else "ntfy"
+
+    def _ntfy_topic_for_client(self, target: Any) -> str:
+        topics = getattr(self, "_client_topics", None)
+        if isinstance(target, str) and isinstance(topics, dict):
+            topic = topics.get(target)
+            if isinstance(topic, str) and topic:
+                return topic
+        return str(getattr(self, "ntfy_topic", "") or "")
 
     async def _send_ws_socket(self, payload: dict[str, Any]) -> None:
         if not self._ws_enabled():
@@ -1494,18 +1531,32 @@ class RelayAgent:
         if len(encoded.encode("utf-8")) > 3900:
             log("Signal message is too large for the relay.")
             return
+        topics: list[str] = []
+        if envelope.get("k") == "signal":
+            topics.append(self._ntfy_topic_for_client(envelope.get("to")))
+        else:
+            primary_topic = str(getattr(self, "ntfy_topic", "") or "")
+            topics.append(primary_topic)
+            device_topic = str(getattr(self, "ntfy_device_topic", "") or "")
+            if (
+                device_topic
+                and device_topic != primary_topic
+                and getattr(self, "ntfy_device_ws", None) is not None
+            ):
+                topics.append(device_topic)
         lock = getattr(self, "_ntfy_publish_lock", None)
         if lock is None:
             lock = asyncio.Lock()
             self._ntfy_publish_lock = lock
-        try:
-            async with lock:
-                await asyncio.to_thread(self._publish_ntfy, encoded)
-        except Exception as exc:
-            now = time.monotonic()
-            if now - getattr(self, "_last_publish_warning", 0.0) > 5.0:
-                self._last_publish_warning = now
-                log(f"Relay publish warning: {exc.__class__.__name__}")
+        for topic in topics:
+            try:
+                async with lock:
+                    await asyncio.to_thread(self._publish_ntfy_topic, encoded, topic)
+            except Exception as exc:
+                now = time.monotonic()
+                if now - getattr(self, "_last_publish_warning", 0.0) > 5.0:
+                    self._last_publish_warning = now
+                    log(f"Relay publish warning: {exc.__class__.__name__}")
 
     async def send_ws(self, payload: dict[str, Any]) -> None:
         """Send to the right signaling leg for each message or client."""
@@ -1536,7 +1587,10 @@ class RelayAgent:
         self._busy = busy
         if self._ws_enabled() and getattr(self, "ws", None) is not None:
             await self._send_ws_socket({"type": "presence", "busy": busy})
-        if self._ntfy_enabled() and getattr(self, "ntfy_ws", None) is not None:
+        if self._ntfy_enabled() and (
+            getattr(self, "ntfy_ws", None) is not None
+            or getattr(self, "ntfy_device_ws", None) is not None
+        ):
             await self._send_ntfy_payload({"type": "presence", "busy": busy})
 
     # -- host pairing and console controls ---------------------------------
@@ -1546,6 +1600,7 @@ class RelayAgent:
         if not value:
             return
         self.pairing_code = value
+        self._update_ntfy_device_topic(value)
         log("")
         log("+----------------------------------------------+")
         log(f"|  {self.name[:18]:<18} pairing code: {value:<8} |")
@@ -1554,6 +1609,30 @@ class RelayAgent:
         log("  Type N + Enter for a new code (ends access for old pairings).")
         log("  Type S + Enter to stop the active browser session.")
         log("")
+
+    def _update_ntfy_device_topic(self, pairing_code: str) -> None:
+        if not self._ntfy_enabled():
+            return
+        new_topic = (
+            ntfy_topic_for_pairing_code(pairing_code) if pairing_code.strip() else ""
+        )
+        if new_topic == getattr(self, "ntfy_device_topic", ""):
+            return
+        self.ntfy_device_topic = new_topic
+        old_task = getattr(self, "_ntfy_device_task", None)
+        if old_task is not None and not old_task.done():
+            old_task.cancel()
+        self._ntfy_device_task = None
+        self.ntfy_device_ws = None
+        if not new_topic:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._ntfy_device_task = loop.create_task(
+            self._run_ntfy_topic_loop(new_topic, primary=False)
+        )
 
     async def _send_pairing_code_request(self) -> None:
         if not self._ws_enabled():
@@ -2111,7 +2190,7 @@ class RelayAgent:
 
     # -- websocket loop -----------------------------------------------------
 
-    async def handle_ntfy_event(self, raw: Any) -> None:
+    async def handle_ntfy_event(self, raw: Any, topic: Optional[str] = None) -> None:
         if isinstance(raw, bytes):
             raw = raw.decode("utf-8", "ignore")
         if not isinstance(raw, str):
@@ -2134,6 +2213,13 @@ class RelayAgent:
             sender = envelope.get("from")
             if isinstance(data, dict) and isinstance(sender, str):
                 self._remember_client_transport(sender, "ntfy")
+                topics = getattr(self, "_client_topics", None)
+                if not isinstance(topics, dict):
+                    topics = {}
+                    self._client_topics = topics
+                outgoing_topic = topic or str(getattr(self, "ntfy_topic", "") or "")
+                if outgoing_topic:
+                    topics[sender] = outgoing_topic
                 await self.handle_message(
                     json.dumps({"type": "signal", "from": sender, "data": data}),
                     transport="ntfy",
@@ -2154,7 +2240,10 @@ class RelayAgent:
             servers = message.get("iceServers")
             if isinstance(servers, list):
                 self.ice_servers = [s for s in servers if isinstance(s, dict)]
-                if self._ntfy_enabled() and getattr(self, "ntfy_ws", None) is not None:
+                if self._ntfy_enabled() and (
+                    getattr(self, "ntfy_ws", None) is not None
+                    or getattr(self, "ntfy_device_ws", None) is not None
+                ):
                     await self._send_ntfy_payload(
                         {"type": "register", "device": self.device}
                     )
@@ -2254,12 +2343,22 @@ class RelayAgent:
                     await ntfy_task
                 except (asyncio.CancelledError, Exception):
                     pass
+            device_task = getattr(self, "_ntfy_device_task", None)
+            if device_task is not None and not device_task.done():
+                device_task.cancel()
+                try:
+                    await device_task
+                except (asyncio.CancelledError, Exception):
+                    pass
             await self.close_peer(notify=False, release_presence=False)
 
     async def _ntfy_heartbeat_loop(self) -> None:
         while True:
             await asyncio.sleep(NTFY_HEARTBEAT_SECONDS)
-            if getattr(self, "ntfy_ws", None) is None:
+            if (
+                getattr(self, "ntfy_ws", None) is None
+                and getattr(self, "ntfy_device_ws", None) is None
+            ):
                 return
             await self._send_ntfy_payload(
                 {"type": "register", "device": self.device}
@@ -2319,36 +2418,46 @@ class RelayAgent:
                     await self.close_peer(notify=False, release_presence=False)
 
     async def _run_ntfy_loop(self) -> int:
+        return await self._run_ntfy_topic_loop(self.ntfy_topic, primary=True)
+
+    async def _run_ntfy_topic_loop(self, topic: str, primary: bool) -> int:
         backoff = 2.0
         failed_connects = 0
         while True:
             heartbeat_task: Optional[asyncio.Task[Any]] = None
+            ws: Any = None
             try:
                 async with ws_connect(
-                    self.ntfy_ws_url(),
+                    self.ntfy_ws_url_for(topic),
                     max_size=4 * 1024 * 1024,
                     ping_interval=20,
                     ping_timeout=20,
                     close_timeout=3,
                 ) as ws:
-                    self.ntfy_ws = ws
+                    if primary:
+                        self.ntfy_ws = ws
+                    else:
+                        if getattr(self, "ntfy_device_topic", "") != topic:
+                            return 0
+                        self.ntfy_device_ws = ws
                     backoff = 2.0
                     failed_connects = 0
                     await self._send_ntfy_payload(
                         {"type": "register", "device": self.device}
                     )
-                    if self._ws_enabled():
-                        log(f"Chromebook relay online at {self.ntfy_base}.")
-                    else:
-                        log(f"Connected to relay at {self.ntfy_base}. PC is online.")
-                    heartbeat_task = asyncio.create_task(self._ntfy_heartbeat_loop())
+                    if primary:
+                        if self._ws_enabled():
+                            log(f"Chromebook relay online at {self.ntfy_base}.")
+                        else:
+                            log(f"Connected to relay at {self.ntfy_base}. PC is online.")
+                        heartbeat_task = asyncio.create_task(self._ntfy_heartbeat_loop())
                     async for raw in ws:
-                        await self.handle_ntfy_event(raw)
+                        await self.handle_ntfy_event(raw, topic=topic)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 failed_connects += 1
-                if failed_connects == 1 or failed_connects % 5 == 0:
+                if primary and (failed_connects == 1 or failed_connects % 5 == 0):
                     log(
                         f"Chromebook relay connection lost ({exc.__class__.__name__}). "
                         f"Retrying in {backoff:.0f}s..."
@@ -2362,7 +2471,11 @@ class RelayAgent:
                         await heartbeat_task
                     except (asyncio.CancelledError, Exception):
                         pass
-                self.ntfy_ws = None
+                if primary:
+                    if getattr(self, "ntfy_ws", None) is ws:
+                        self.ntfy_ws = None
+                elif getattr(self, "ntfy_device_ws", None) is ws:
+                    self.ntfy_device_ws = None
 
 
 # ---------------------------------------------------------------------------
