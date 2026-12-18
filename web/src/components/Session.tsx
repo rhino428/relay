@@ -49,7 +49,7 @@ const DEFAULT_ICE_SERVERS: IceServer[] = [
 ];
 
 const FPS_OPTIONS = [60, 30, 20] as const;
-const TOUCH_BUILD = "touch-11";
+const TOUCH_BUILD = "touch-12";
 const TOUCH_LOOK_SENSITIVITY = 1.5;
 
 function waitForIceGathering(
@@ -746,8 +746,8 @@ export function Session({
     [sendControl, sendKeyTap],
   );
 
-  // Soft keyboard: keep a hidden sentinel character so phones always send a
-  // backspace event when the user taps their keyboard's backspace key.
+  // Soft keyboard: phone keyboards edit a hidden input. Keep a sentinel
+  // prefix there and turn each edit into remote text or keys.
   useEffect(() => {
     const input = textInputRef.current;
     if (!input) return;

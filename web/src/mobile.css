@@ -147,6 +147,8 @@ body.session-lock {
   caret-color: transparent;
   font-size: 16px;
   pointer-events: none;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .keyboard-fab {
