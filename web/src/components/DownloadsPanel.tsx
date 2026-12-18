@@ -3,9 +3,7 @@ import {
   CircleAlert,
   Download,
   LoaderCircle,
-  Monitor,
   Package,
-  Server,
   Smartphone,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -19,28 +17,9 @@ type DownloadMeta = {
   icon: typeof Package;
 };
 
-const DOWNLOAD_ORDER = [
-  "Relay-Share.zip",
-  "Relay-Agent.exe",
-  "Relay-unsigned.ipa",
-  "Relay-Server.exe",
-];
+const DOWNLOAD_ORDER = ["Relay-unsigned.ipa", "Relay-Share.zip"];
 
 const DOWNLOAD_META: Record<string, DownloadMeta> = {
-  "Relay-Share.zip": {
-    title: "Relay Share Pack",
-    tag: "Start here",
-    description:
-      "Everything for a new PC: Relay Agent, Start-Host.bat, the iPhone app and guides. No access codes inside.",
-    icon: Package,
-  },
-  "Relay-Agent.exe": {
-    title: "Relay Agent",
-    tag: "Windows host",
-    description:
-      "Host app for a Windows PC. Start it to put that PC online and show its pairing code.",
-    icon: Monitor,
-  },
   "Relay-unsigned.ipa": {
     title: "Relay for iPhone",
     tag: "iPhone app",
@@ -48,12 +27,12 @@ const DOWNLOAD_META: Record<string, DownloadMeta> = {
       "Unsigned iPhone app. Install it with Sideloadly or AltStore using your Apple ID.",
     icon: Smartphone,
   },
-  "Relay-Server.exe": {
-    title: "Relay Server",
-    tag: "Windows server",
+  "Relay-Share.zip": {
+    title: "Relay Share Pack",
+    tag: "Start here",
     description:
-      "Server app for running your own relay. Keep its .env and data folder private.",
-    icon: Server,
+      "Host files for a Windows PC: Relay Agent, Start-Host.bat, the iPhone app and guides. No access codes inside.",
+    icon: Package,
   },
 };
 
@@ -155,8 +134,9 @@ export function DownloadsPanel({ accessKey }: DownloadsPanelProps) {
         </span>
       </div>
       <p className="panel__lede">
-        Apps and packs for Windows and iPhone. These files are available
-        because you signed in. Keep your access code private.
+        Download the iPhone app and the share pack for Windows. These two
+        files are available because you signed in. Keep your access code
+        private.
       </p>
 
       {loading ? (

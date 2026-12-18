@@ -218,6 +218,9 @@ describe("personal access codes and themes", () => {
     expect(themed.theme).toBe("midnight");
     expect(store.getUser(theo.id)?.theme).toBe("midnight");
     expect(store.getUser(bob.id)?.theme).toBe("sky");
+    for (const theme of ["ocean", "rose", "grape", "sand"] as const) {
+      expect(store.setUserTheme(bob.id, theme).theme).toBe(theme);
+    }
   });
 
   test("deletes a user, signs them out, and removes their access", async () => {
@@ -274,6 +277,63 @@ describe("personal access codes and themes", () => {
 
     expect(() => store.deleteAccessUser("usr-missing")).toThrow(AccountError);
     expect(() => store.deleteAccessUser(owner)).toThrow(AccountError);
+  });
+});
+
+describe("testing account mode", () => {
+  test("only the testing account can turn temporary owner permissions on and off", async () => {
+    const owner = await ownerId();
+    const testing = await store.createAccessUser({
+      displayName: "Test",
+      username: "testeraccount",
+      accessCode: "test-code-1",
+    });
+    const friend = await store.createAccessUser({
+      displayName: "Friend",
+      username: "friend-1",
+      accessCode: "friend-code-1",
+    });
+
+    store.registerDevice({ deviceId: "pc-owner-123", info: { name: "Owner PC" } });
+    store.redeemHostCode(store.ensureHostCode("pc-owner-123"), owner);
+    store.registerDevice({ deviceId: "pc-master-123", info: { name: "Master PC" } });
+    store.redeemHostCodeForOwner(store.ensureHostCode("pc-master-123"));
+    store.registerDevice({ deviceId: "pc-free-1234", info: { name: "Free PC" } });
+
+    expect(testing.role).toBe("member");
+    expect(testing.testingMode).toBe(false);
+    expect(() => store.listUsers(testing.id)).toThrow(AccountError);
+    expect(store.getDeviceAccess(testing.id, "pc-owner-123")).toBeNull();
+    expect(store.listDevicesForUser(testing.id)).toEqual([]);
+    expect(() => store.setTestingMode(friend.id, true)).toThrow(AccountError);
+
+    const enabled = store.setTestingMode(testing.id, true);
+    expect(enabled.role).toBe("member");
+    expect(enabled.testingMode).toBe(true);
+    expect(store.listUsers(testing.id).map((user) => user.username)).toEqual([
+      "owner",
+      "testeraccount",
+      "friend-1",
+    ]);
+    expect(store.getDeviceAccess(testing.id, "pc-owner-123")).toBe("owner");
+    expect(store.getDeviceAccess(testing.id, "pc-master-123")).toBe("owner");
+    expect(
+      store.listDevicesForUser(testing.id).map((device) => device.id),
+    ).toEqual(["pc-owner-123", "pc-master-123"]);
+    expect(
+      store.shareDevice(testing.id, "pc-owner-123", { username: "friend-1" })
+        .permission,
+    ).toBe("control");
+
+    const disabled = store.setTestingMode(testing.id, false);
+    expect(disabled.role).toBe("member");
+    expect(disabled.testingMode).toBe(false);
+    expect(() => store.listUsers(testing.id)).toThrow(AccountError);
+    expect(store.getDeviceAccess(testing.id, "pc-owner-123")).toBeNull();
+    expect(store.listDevicesForUser(testing.id)).toEqual([]);
+    expect(() => store.listDeviceShares(testing.id, "pc-owner-123")).toThrow(
+      AccountError,
+    );
   });
 });
 

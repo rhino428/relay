@@ -8,7 +8,14 @@ describe("themes", () => {
       "midnight",
       "forest",
       "sunset",
+      "ocean",
+      "rose",
+      "grape",
+      "sand",
     ]);
+    expect(new Set(THEME_OPTIONS.map((theme) => theme.label)).size).toBe(
+      THEME_OPTIONS.length,
+    );
     for (const option of THEME_OPTIONS) {
       expect(isThemeId(option.id)).toBe(true);
       expect(option.label.length).toBeGreaterThan(1);

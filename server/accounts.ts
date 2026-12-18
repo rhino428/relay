@@ -5,11 +5,41 @@ import { dirname } from "node:path";
 
 export type UserRole = "owner" | "member";
 export type Permission = "control" | "view";
-export const THEMES = ["sky", "midnight", "forest", "sunset"] as const;
+export const THEMES = [
+  "sky",
+  "midnight",
+  "forest",
+  "sunset",
+  "ocean",
+  "rose",
+  "grape",
+  "sand",
+] as const;
 export type ThemeId = (typeof THEMES)[number];
+
+// This account can turn on a temporary owner mode while the owner tests Relay.
+export const TESTING_ACCOUNT_USERNAME = "testeraccount";
 
 export function isThemeId(value: unknown): value is ThemeId {
   return typeof value === "string" && (THEMES as readonly string[]).includes(value);
+}
+
+export function isTestingAccountName(username: string): boolean {
+  return (
+    typeof username === "string" &&
+    username.trim().toLowerCase() === TESTING_ACCOUNT_USERNAME
+  );
+}
+
+export function userHasOwnerPermissions(user: {
+  role: UserRole;
+  username: string;
+  testingMode?: boolean;
+}): boolean {
+  return (
+    user.role === "owner" ||
+    (isTestingAccountName(user.username) && Boolean(user.testingMode))
+  );
 }
 
 export type User = {
@@ -21,6 +51,7 @@ export type User = {
   createdAt: number;
   accessCode: string;
   theme: ThemeId;
+  testingMode: boolean;
 };
 
 export type DeviceInfo = {
@@ -84,6 +115,7 @@ type UserRow = {
   created_at: number;
   access_code: string | null;
   theme: string | null;
+  testing_mode: number | null;
 };
 
 type DeviceRow = {
@@ -212,6 +244,8 @@ function toUser(row: UserRow): User {
     createdAt: row.created_at,
     accessCode: row.access_code ?? "",
     theme: isThemeId(row.theme) ? row.theme : "sky",
+    testingMode:
+      isTestingAccountName(row.username) && Boolean(row.testing_mode),
   };
 }
 
@@ -314,6 +348,7 @@ export class AccountsStore {
 
     this.ensureColumn("users", "access_code", "TEXT");
     this.ensureColumn("users", "theme", "TEXT NOT NULL DEFAULT 'sky'");
+    this.ensureColumn("users", "testing_mode", "INTEGER NOT NULL DEFAULT 0");
     this.ensureColumn("devices", "host_code", "TEXT");
     this.db.exec(`
       CREATE UNIQUE INDEX IF NOT EXISTS idx_users_access_code
@@ -396,9 +431,17 @@ export class AccountsStore {
     return row;
   }
 
+  private hasOwnerPermissions(row: UserRow): boolean {
+    return userHasOwnerPermissions({
+      role: row.role,
+      username: row.username,
+      testingMode: Boolean(row.testing_mode),
+    });
+  }
+
   private requireOwner(actorUserId: string): UserRow {
     const row = this.requireActiveUser(actorUserId);
-    if (row.role !== "owner") {
+    if (!this.hasOwnerPermissions(row)) {
       throw new AccountError(403, "forbidden", "Only the owner can do this.");
     }
     return row;
@@ -418,7 +461,7 @@ export class AccountsStore {
     if (!device) {
       throw new AccountError(404, "device_not_found", "Device not found.");
     }
-    if (actor.role !== "owner" && device.owner_user_id !== actor.id) {
+    if (!this.hasOwnerPermissions(actor) && device.owner_user_id !== actor.id) {
       throw new AccountError(403, "forbidden", "You cannot manage this device.");
     }
     return device;
@@ -493,6 +536,7 @@ export class AccountsStore {
       createdAt,
       accessCode,
       theme: "sky",
+      testingMode: false,
     };
   }
 
@@ -635,6 +679,7 @@ export class AccountsStore {
         createdAt,
         accessCode,
         theme: "sky",
+        testingMode: false,
       },
       ...session,
     };
@@ -793,6 +838,25 @@ export class AccountsStore {
     }
     this.db.query("UPDATE users SET theme = ? WHERE id = ?").run(theme, userId);
     return toUser({ ...row, theme });
+  }
+
+  setTestingMode(userId: string, enabled: boolean): User {
+    const row = this.requireActiveUser(userId);
+    if (!isTestingAccountName(row.username)) {
+      throw new AccountError(
+        403,
+        "forbidden",
+        "Testing mode is only available on the testing account.",
+      );
+    }
+    this.db
+      .query("UPDATE users SET testing_mode = ? WHERE id = ?")
+      .run(enabled ? 1 : 0, userId);
+    return toUser({
+      ...row,
+      theme: row.theme ?? "sky",
+      testing_mode: enabled ? 1 : 0,
+    });
   }
 
   /* ---------------------------------------------------------------- */
@@ -1055,6 +1119,7 @@ export class AccountsStore {
     if (!user || user.disabled) return null;
     const device = this.getDeviceRow(deviceId);
     if (!device) return null;
+    if (this.hasOwnerPermissions(user)) return "owner";
     if (device.owner_user_id === userId) return "owner";
     const share = this.db
       .query(
@@ -1068,6 +1133,33 @@ export class AccountsStore {
   listDevicesForUser(userId: string): DeviceListItem[] {
     const user = this.getUserRow(userId);
     if (!user || user.disabled) return [];
+    if (this.hasOwnerPermissions(user)) {
+      const allRows = this.db
+        .query(
+          `SELECT d.*, owner.username AS owner_username, 'owner' AS permission
+           FROM devices d
+           LEFT JOIN users owner ON owner.id = d.owner_user_id
+           WHERE d.owner_user_id IS NOT NULL
+              OR EXISTS (SELECT 1 FROM owner_devices o WHERE o.device_id = d.id)
+              OR EXISTS (
+                SELECT 1 FROM device_shares s
+                WHERE s.device_id = d.id AND s.revoked_at IS NULL
+              )
+           ORDER BY d.created_at ASC`,
+        )
+        .all() as (DeviceRow & {
+        owner_username: string | null;
+        permission: "owner";
+      })[];
+      return allRows.map((row) => ({
+        id: row.id,
+        ownerUserId: row.owner_user_id,
+        ownerUsername: row.owner_username,
+        permission: row.permission,
+        info: toDevice(row).info,
+        pairedAt: row.paired_at,
+      }));
+    }
     const rows = this.db
       .query(
         `SELECT d.*, owner.username AS owner_username,

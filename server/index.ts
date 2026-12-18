@@ -6,6 +6,8 @@ import {
   AccountError,
   AccountsStore,
   THEMES,
+  isTestingAccountName,
+  userHasOwnerPermissions,
   type DeviceInfo,
   type User,
 } from "./accounts";
@@ -61,30 +63,6 @@ const ACCESS_CODES_FILE =
 const DATABASE_PATH = resolve(DATA_DIR, "relay.sqlite");
 const store = new AccountsStore(DATABASE_PATH);
 
-// Keep a private text file on the server computer with the owner key and each
-// active user's name above their access code.
-function writeAccessCodesFile(): void {
-  try {
-    const entries: string[] = [];
-    const ownerKey = process.env.RELAY_ACCESS_KEY?.trim();
-    if (ownerKey) entries.push(`Owner\n${ownerKey}`);
-    for (const user of store.listAllUsers()) {
-      if (!user.disabled) entries.push(`${user.displayName}\n${user.accessCode}`);
-    }
-    writeFileSync(
-      ACCESS_CODES_FILE,
-      entries.length ? `${entries.join("\n\n")}\n` : "",
-      { encoding: "utf-8", mode: 0o600 },
-    );
-  } catch {
-    // The site still works if the private codes file cannot be written.
-  }
-}
-
-// The server never seeds a fixed access code. The owner adds people from the
-// Access codes panel, so no default code is embedded in a downloaded server.
-writeAccessCodesFile();
-
 /* ------------------------------------------------------------------ */
 /*  Access key                                                         */
 /* ------------------------------------------------------------------ */
@@ -114,6 +92,35 @@ if (configuredKey && normalizeKey(configuredKey)) {
   generatedKey = generateKey();
   ACCESS_KEY = normalizeKey(generatedKey);
 }
+
+const ownerKeyForFile =
+  configuredKey && normalizeKey(configuredKey)
+    ? configuredKey
+    : generatedKey ?? configuredKey;
+
+// Keep a private text file on the server computer with the owner key and each
+// active user's name above their access code.
+function writeAccessCodesFile(): void {
+  try {
+    const entries: string[] = [];
+    const ownerKey = ownerKeyForFile.trim();
+    if (ownerKey) entries.push(`Owner\n${ownerKey}`);
+    for (const user of store.listAllUsers()) {
+      if (!user.disabled) entries.push(`${user.displayName}\n${user.accessCode}`);
+    }
+    writeFileSync(
+      ACCESS_CODES_FILE,
+      entries.length ? `${entries.join("\n\n")}\n` : "",
+      { encoding: "utf-8", mode: 0o600 },
+    );
+  } catch {
+    // The site still works if the private codes file cannot be written.
+  }
+}
+
+// The server never seeds a fixed access code. The owner adds people from the
+// Access codes panel, so no default code is embedded in a downloaded server.
+writeAccessCodesFile();
 
 function safeEqual(a: string, b: string): boolean {
   const left = Buffer.from(a);
@@ -376,6 +383,35 @@ function broadcastDevices(): void {
       JSON.stringify({ type: "devices", devices: devicesForClient(client) }),
     );
   }
+}
+
+function endUnauthorizedSessionsForUser(userId: string): void {
+  for (const [deviceId, clientId] of Array.from(activeSessions.entries())) {
+    const ws = webClients.get(clientId);
+    if (ws?.data.userId !== userId) continue;
+    if (!store.getDeviceAccess(userId, deviceId)) {
+      endActiveSession(deviceId, "Access removed.", clientId);
+    }
+  }
+}
+
+function broadcastAccount(userId: string): void {
+  const user = store.getUser(userId);
+  if (!user) return;
+  endUnauthorizedSessionsForUser(userId);
+  for (const client of webClients.values()) {
+    if (client.data.userId !== userId) continue;
+    safeSend(
+      client,
+      JSON.stringify({
+        type: "account",
+        user: publicUser(user),
+        isOwner: userHasOwnerPermissions(user),
+        devices: devicesForClient(client),
+      }),
+    );
+  }
+  broadcastDevices();
 }
 
 function clearPairingTimer(deviceId: string): void {
@@ -797,10 +833,8 @@ const API_HEADERS: Record<string, string> = {
 };
 
 const PUBLIC_DOWNLOADS = [
-  "Relay-Share.zip",
-  "Relay-Agent.exe",
   "Relay-unsigned.ipa",
-  "Relay-Server.exe",
+  "Relay-Share.zip",
 ] as const;
 
 const DOWNLOAD_CONTENT_TYPES: Record<string, string> = {
@@ -828,6 +862,8 @@ function publicUser(user: User) {
     role: user.role,
     accessCode: user.accessCode,
     theme: user.theme,
+    testingMode: user.testingMode,
+    canUseTestingMode: isTestingAccountName(user.username),
   };
 }
 
@@ -875,7 +911,8 @@ async function handleApi(request: Request, url: URL, ip: string): Promise<Respon
     );
   }
   authFailures.delete(ip);
-  const isOwner = auth.master || auth.user?.role === "owner";
+  const isOwner =
+    auth.master || (auth.user ? userHasOwnerPermissions(auth.user) : false);
 
   if (path === "/api/me" && request.method === "GET") {
     if (!auth.master && !auth.user) {
@@ -891,6 +928,33 @@ async function handleApi(request: Request, url: URL, ip: string): Promise<Respon
 
   if (path === "/api/devices" && request.method === "GET") {
     return apiJson({ devices: storedDevicesForAuth(auth) });
+  }
+
+  if (
+    path === "/api/me/testing-mode" &&
+    (request.method === "PUT" || request.method === "POST")
+  ) {
+    if (!auth.user) {
+      return apiError(
+        new AccountError(401, "unauthorized", "Sign in with the testing account first."),
+      );
+    }
+    try {
+      const body = await readJsonBody(request);
+      if (typeof body.enabled !== "boolean") {
+        return apiError(
+          new AccountError(400, "invalid_testing_mode", "Choose whether testing mode is on or off."),
+        );
+      }
+      const updated = store.setTestingMode(auth.user.id, body.enabled);
+      broadcastAccount(updated.id);
+      return apiJson({
+        user: publicUser(updated),
+        isOwner: userHasOwnerPermissions(updated),
+      });
+    } catch (err) {
+      return apiError(err);
+    }
   }
 
   if (path === "/api/me/theme" && (request.method === "PUT" || request.method === "POST")) {
@@ -1225,7 +1289,9 @@ const server = Bun.serve<WSData>({
             devices: devicesForClient(ws),
             version: VERSION,
             user: user ? publicUser(user) : null,
-            isOwner: ws.data.authKind === "legacy" || user?.role === "owner",
+            isOwner:
+              ws.data.authKind === "legacy" ||
+              (user ? userHasOwnerPermissions(user) : false),
           }),
         );
       } else {

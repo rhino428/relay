@@ -83,6 +83,17 @@ export function saveThemePreference(
   return apiRequest("/api/me/theme", { method: "PUT", key, body: { theme } });
 }
 
+export function setTestingMode(
+  key: string,
+  enabled: boolean,
+): Promise<{ user: UserInfo; isOwner: boolean }> {
+  return apiRequest("/api/me/testing-mode", {
+    method: "POST",
+    key,
+    body: { enabled },
+  });
+}
+
 export function changeOwnAccessCode(
   key: string,
   accessCode: string,

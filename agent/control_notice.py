@@ -11,12 +11,13 @@ import time
 from typing import Any, Optional
 
 NOTICE_TITLE = "Someone is controlling this PC"
-NOTICE_SUBTITLE = "Relay remote session"
+NOTICE_SUBTITLE = "Drag to move"
 NOTICE_BG = "#111827"
 NOTICE_BORDER = "#dc2626"
 NOTICE_DOT = "#ef4444"
 NOTICE_TEXT = "#ffffff"
 NOTICE_MUTED = "#fca5a5"
+NOTICE_CORNER_MARGIN = 12
 
 def _notice_bounds(
     monitor: Optional[dict[str, Any]],
@@ -24,7 +25,7 @@ def _notice_bounds(
     height: int,
     screen_width: int,
 ) -> tuple[int, int]:
-    """Return the top-center position for a notice on the given monitor."""
+    """Return the top-left position for a notice on the given monitor."""
     left = 0
     top = 0
     mon_width = max(1, int(screen_width))
@@ -40,11 +41,83 @@ def _notice_bounds(
             top = 0
             mon_width = max(1, int(screen_width))
             mon_height = 0
-    x = left + max(0, (mon_width - width) // 2)
-    y = top + 14
+    x = left + (
+        NOTICE_CORNER_MARGIN if mon_width > width + NOTICE_CORNER_MARGIN else 0
+    )
+    y = top + NOTICE_CORNER_MARGIN
     if mon_height > 0 and y + height > top + mon_height:
         y = top + max(0, (mon_height - height) // 2)
     return x, y
+
+
+def _clamp_notice_position(
+    x: int,
+    y: int,
+    width: int,
+    height: int,
+    bounds: tuple[int, int, int, int],
+) -> tuple[int, int]:
+    """Keep the whole notice inside the desktop bounds."""
+    left, top, right, bottom = bounds
+    max_x = right - width
+    max_y = bottom - height
+    if max_x < left:
+        clamped_x = left
+    else:
+        clamped_x = max(left, min(int(x), max_x))
+    if max_y < top:
+        clamped_y = top
+    else:
+        clamped_y = max(top, min(int(y), max_y))
+    return clamped_x, clamped_y
+
+
+def _virtual_screen_bounds(root: Any = None) -> tuple[int, int, int, int]:
+    """Return left, top, right, bottom for all monitors on the desktop."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            user32 = ctypes.windll.user32
+            left = int(user32.GetSystemMetrics(76))
+            top = int(user32.GetSystemMetrics(77))
+            width = int(user32.GetSystemMetrics(78))
+            height = int(user32.GetSystemMetrics(79))
+            if width > 0 and height > 0:
+                return left, top, left + width, top + height
+        except Exception:
+            pass
+    if root is not None:
+        try:
+            return (
+                0,
+                0,
+                max(1, int(root.winfo_screenwidth())),
+                max(1, int(root.winfo_screenheight())),
+            )
+        except Exception:
+            pass
+    return 0, 0, 1920, 1080
+
+
+def _cursor_position(root: Any) -> tuple[int, int]:
+    """Return the mouse pointer position in desktop coordinates."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            class _Point(ctypes.Structure):
+                _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+            point = _Point()
+            if ctypes.windll.user32.GetCursorPos(ctypes.byref(point)):
+                return int(point.x), int(point.y)
+        except Exception:
+            pass
+    try:
+        return int(root.winfo_pointerx()), int(root.winfo_pointery())
+    except Exception:
+        return 0, 0
 
 
 # Win32 extended window styles used to keep the notice non-intrusive.
@@ -96,9 +169,12 @@ def _set_window_long(hwnd: int, index: int, value: int) -> None:
     setter(wintypes.HWND(hwnd), index, value)
 
 
-def _apply_click_through_style(hwnd: int) -> None:
+def _apply_notice_style(hwnd: int) -> None:
+    """Keep the notice out of the taskbar and stop it taking focus."""
     style = _get_window_long(hwnd, _GWL_EXSTYLE)
-    style |= _WS_EX_TRANSPARENT | _WS_EX_TOOLWINDOW | _WS_EX_NOACTIVATE
+    # Mouse clicks must reach the notice so the user can drag it.
+    style &= ~_WS_EX_TRANSPARENT
+    style |= _WS_EX_TOOLWINDOW | _WS_EX_NOACTIVATE
     style &= ~_WS_EX_APPWINDOW
     _set_window_long(hwnd, _GWL_EXSTYLE, style)
 
@@ -193,6 +269,7 @@ class ControlNotice:
         self._shutdown = False
         self._failed = False
         self._monitor: Optional[dict[str, int]] = None
+        self._position: Optional[tuple[int, int]] = None
         self._thread: Optional[threading.Thread] = None
 
     def show(self, monitor: Optional[dict[str, Any]] = None) -> None:
@@ -284,15 +361,15 @@ class ControlNotice:
             root.overrideredirect(True)
             root.title(NOTICE_TITLE)
             try:
-                root.configure(bg=NOTICE_BORDER)
+                root.configure(bg=NOTICE_BORDER, cursor="fleur")
                 root.attributes("-topmost", True)
                 root.attributes("-alpha", 0.96)
             except Exception:
                 pass
 
-            border = tk.Frame(root, bg=NOTICE_BORDER, padx=1, pady=1)
+            border = tk.Frame(root, bg=NOTICE_BORDER, padx=1, pady=1, cursor="fleur")
             border.pack(fill="both", expand=True)
-            card = tk.Frame(border, bg=NOTICE_BG, padx=14, pady=8)
+            card = tk.Frame(border, bg=NOTICE_BG, padx=10, pady=5, cursor="fleur")
             card.pack(fill="both", expand=True)
 
             dot = tk.Label(
@@ -300,26 +377,31 @@ class ControlNotice:
                 text="\u25cf",
                 fg=NOTICE_DOT,
                 bg=NOTICE_BG,
-                font=("Segoe UI", 12),
+                font=("Segoe UI", 9),
+                cursor="fleur",
             )
-            dot.grid(row=0, column=0, rowspan=2, sticky="w", padx=(0, 10))
-            tk.Label(
+            dot.grid(row=0, column=0, rowspan=2, sticky="w", padx=(0, 7))
+            title_label = tk.Label(
                 card,
                 text=NOTICE_TITLE,
                 fg=NOTICE_TEXT,
                 bg=NOTICE_BG,
-                font=("Segoe UI", 10, "bold"),
-            ).grid(row=0, column=1, sticky="w")
-            tk.Label(
+                font=("Segoe UI", 9, "bold"),
+                cursor="fleur",
+            )
+            title_label.grid(row=0, column=1, sticky="w")
+            subtitle_label = tk.Label(
                 card,
                 text=NOTICE_SUBTITLE,
                 fg=NOTICE_MUTED,
                 bg=NOTICE_BG,
-                font=("Segoe UI", 9),
-            ).grid(row=1, column=1, sticky="w", pady=(1, 0))
+                font=("Segoe UI", 8),
+                cursor="fleur",
+            )
+            subtitle_label.grid(row=1, column=1, sticky="w", pady=(1, 0))
 
             root.update_idletasks()
-            width = max(260, int(root.winfo_reqwidth()) + 2)
+            width = max(200, int(root.winfo_reqwidth()) + 2)
             height = int(root.winfo_reqheight()) + 2
             _restore_focus_if_stolen(entry_fg)
         except Exception as exc:
@@ -333,11 +415,11 @@ class ControlNotice:
 
         hwnd = 0
         if sys.platform == "win32":
-            # Apply no-activate and click-through before the first map so Tk
-            # does not keep focus away from the window the user is using.
+            # Apply no-activate before the first map so Tk does not keep focus
+            # away from the window the user is using, but still accepts drags.
             try:
                 hwnd = _wrapper_hwnd(root)
-                _apply_click_through_style(hwnd)
+                _apply_notice_style(hwnd)
             except Exception:
                 hwnd = 0
         visible = False
@@ -345,16 +427,56 @@ class ControlNotice:
         after_id: Optional[str] = None
         focus_guard_until = 0.0
         focus_guard_target = 0
+        window_x = 0
+        window_y = 0
+        drag_active = False
+        drag_start_cursor = (0, 0)
+        drag_start_window = (0, 0)
+
+        def move_window_to(next_x: int, next_y: int) -> None:
+            nonlocal window_x, window_y, last_topmost
+            nx, ny = _clamp_notice_position(
+                next_x,
+                next_y,
+                width,
+                height,
+                _virtual_screen_bounds(root),
+            )
+            window_x, window_y = nx, ny
+            with self._lock:
+                self._position = (nx, ny)
+            try:
+                if sys.platform == "win32" and hwnd:
+                    _set_topmost(hwnd, nx, ny)
+                else:
+                    x_part = f"+{nx}" if nx >= 0 else str(nx)
+                    y_part = f"+{ny}" if ny >= 0 else str(ny)
+                    root.geometry(f"{width}x{height}{x_part}{y_part}")
+                last_topmost = time.monotonic()
+            except Exception:
+                pass
 
         def show_window() -> None:
             nonlocal hwnd, last_topmost, focus_guard_until, focus_guard_target
+            nonlocal window_x, window_y
             with self._lock:
                 monitor = dict(self._monitor) if self._monitor else None
+                saved_position = self._position
             try:
                 screen_width = int(root.winfo_screenwidth())
             except Exception:
                 screen_width = 1280
-            x, y = _notice_bounds(monitor, width, height, screen_width)
+            if saved_position is not None:
+                x, y = _clamp_notice_position(
+                    saved_position[0],
+                    saved_position[1],
+                    width,
+                    height,
+                    _virtual_screen_bounds(root),
+                )
+            else:
+                x, y = _notice_bounds(monitor, width, height, screen_width)
+            window_x, window_y = x, y
             previous_fg = entry_fg
             if sys.platform == "win32":
                 current = _foreground_window()
@@ -374,7 +496,7 @@ class ControlNotice:
                     pass
                 if sys.platform == "win32":
                     hwnd = _wrapper_hwnd(root)
-                    _apply_click_through_style(hwnd)
+                    _apply_notice_style(hwnd)
                     _set_topmost(hwnd, x, y)
                     focus_guard_target = previous_fg
                     focus_guard_until = time.monotonic() + 0.6
@@ -393,6 +515,35 @@ class ControlNotice:
                 root.withdraw()
             except Exception:
                 pass
+
+        def on_drag_start(event: Any) -> str:
+            nonlocal drag_active, drag_start_cursor, drag_start_window
+            if not visible:
+                return "break"
+            drag_active = True
+            drag_start_cursor = _cursor_position(root)
+            drag_start_window = (window_x, window_y)
+            return "break"
+
+        def on_drag_motion(event: Any) -> str:
+            if not drag_active:
+                return "break"
+            cursor_x, cursor_y = _cursor_position(root)
+            move_window_to(
+                drag_start_window[0] + cursor_x - drag_start_cursor[0],
+                drag_start_window[1] + cursor_y - drag_start_cursor[1],
+            )
+            return "break"
+
+        def on_drag_end(event: Any) -> str:
+            nonlocal drag_active
+            drag_active = False
+            return "break"
+
+        for widget in (root, border, card, dot, title_label, subtitle_label):
+            widget.bind("<ButtonPress-1>", on_drag_start)
+            widget.bind("<B1-Motion>", on_drag_motion)
+            widget.bind("<ButtonRelease-1>", on_drag_end)
 
         def poll() -> None:
             nonlocal visible, last_topmost, after_id, focus_guard_until

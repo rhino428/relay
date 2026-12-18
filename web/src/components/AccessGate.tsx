@@ -17,7 +17,7 @@ import type { RelayMode } from "../lib/relay";
 import type { ConnectionStatus, ThemeId } from "../types";
 import { Brand } from "./Brand";
 import { ModeTabs } from "./ModeTabs";
-import { ThemePicker } from "./ThemePicker";
+import { ThemeTab } from "./ThemePicker";
 
 type AccessGateProps = {
   initialKey: string;
@@ -219,7 +219,12 @@ export function AccessGate({
 
             <div className="access-card__theme">
               <span className="mono-label">Theme</span>
-              <ThemePicker theme={theme} onChange={onThemeChange} compact />
+              <ThemeTab
+                theme={theme}
+                onChange={onThemeChange}
+                align="right"
+                placement="up"
+              />
             </div>
 
             <p className="access-card__foot">

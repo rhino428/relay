@@ -658,6 +658,15 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
             setClientId(typeof message.clientId === "string" ? message.clientId : "");
             setStatus("connected");
             break;
+          case "account":
+            setUser(
+              message.user && typeof message.user === "object"
+                ? message.user
+                : null,
+            );
+            setIsOwner(Boolean(message.isOwner));
+            if (Array.isArray(message.devices)) setDevices(message.devices);
+            break;
           case "devices":
             if (Array.isArray(message.devices)) setDevices(message.devices);
             break;
@@ -793,6 +802,25 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
     ntfyRefreshRef.current?.();
   }, []);
 
+  const refreshAccount = useCallback(async () => {
+    if (!key) return;
+    try {
+      const me = await getMe(key);
+      setUser(me.user && typeof me.user === "object" ? me.user : null);
+      setIsOwner(Boolean(me.isOwner));
+      const response = await listDevices(key);
+      if (Array.isArray(response.devices)) setDevices(response.devices);
+      ntfyRefreshRef.current?.();
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        setStatus("unauthorized");
+        setDevices([]);
+        setUser(null);
+        setIsOwner(false);
+      }
+    }
+  }, [key]);
+
   const notePairedDevice = useCallback((device: Device) => {
     ntfyNotePairedRef.current?.(device);
   }, []);
@@ -812,6 +840,7 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
     sendSignal,
     reconnect,
     refreshDevices,
+    refreshAccount,
     notePairedDevice,
   };
 }

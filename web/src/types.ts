@@ -3,7 +3,15 @@ export type ScreenSize = {
   height: number;
 };
 
-export type ThemeId = "sky" | "midnight" | "forest" | "sunset";
+export type ThemeId =
+  | "sky"
+  | "midnight"
+  | "forest"
+  | "sunset"
+  | "ocean"
+  | "rose"
+  | "grape"
+  | "sand";
 
 export type UserInfo = {
   id: string;
@@ -12,6 +20,8 @@ export type UserInfo = {
   role: "owner" | "member";
   accessCode: string;
   theme: ThemeId;
+  testingMode: boolean;
+  canUseTestingMode: boolean;
 };
 
 export type Device = {

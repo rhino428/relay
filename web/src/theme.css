@@ -72,7 +72,7 @@ body {
 }
 
 .btn--primary:hover:not(:disabled) {
-  background: #0f6ae8;
+  background: color-mix(in srgb, var(--accent) 88%, #000000);
   box-shadow:
     0 16px 32px -12px rgba(31, 122, 255, 0.7),
     inset 0 1px 0 rgba(255, 255, 255, 0.28);

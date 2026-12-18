@@ -62,6 +62,7 @@ export default function App() {
     subscribe,
     sendSignal,
     reconnect,
+    refreshAccount,
     notePairedDevice,
   } = useRelaySocket(key, mode);
 
@@ -213,6 +214,7 @@ export default function App() {
       onThemeChange={handleThemeChange}
       onOwnCodeChanged={handleOwnCodeChanged}
       onPairedDevice={notePairedDevice}
+      onAccountRefresh={refreshAccount}
       onConnect={(device) => setActiveDevice(device)}
       onLock={handleLock}
     />

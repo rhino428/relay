@@ -2,6 +2,8 @@ import {
   Check,
   CircleAlert,
   Copy,
+  Eye,
+  EyeOff,
   KeyRound,
   LoaderCircle,
   Plus,
@@ -26,6 +28,44 @@ type AccessCodesPanelProps = {
   clientId: string;
   onOwnCodeChanged: (code: string) => void;
 };
+
+function SecretCode({
+  value,
+  small = false,
+  testId,
+}: {
+  value: string;
+  small?: boolean;
+  testId?: string;
+}) {
+  const [shown, setShown] = useState(false);
+
+  useEffect(() => {
+    setShown(false);
+  }, [value]);
+
+  return (
+    <span className={`secret-code${small ? " secret-code--small" : ""}`}>
+      <code
+        className={`code-value${small ? " code-value--small" : ""}`}
+        data-testid={testId}
+        aria-label={shown ? undefined : "Access code hidden"}
+      >
+        {shown ? value : "••••••••"}
+      </code>
+      <button
+        type="button"
+        className="secret-code__toggle"
+        aria-label={shown ? "Hide access code" : "Show access code"}
+        aria-pressed={shown}
+        title={shown ? "Hide access code" : "Show access code"}
+        onClick={() => setShown((current) => !current)}
+      >
+        {shown ? <EyeOff size={13} /> : <Eye size={13} />}
+      </button>
+    </span>
+  );
+}
 
 function CopyCodeButton({ value }: { value: string }) {
   const [copied, setCopied] = useState(false);
@@ -139,7 +179,7 @@ export function AccessCodesPanel({
         accessCode: newCode.trim() || undefined,
       });
       setAdminNotice(
-        `Added ${result.user.displayName}. Access code: ${result.user.accessCode}`,
+        `Added ${result.user.displayName}. Their access code is in the list below.`,
       );
       setNewName("");
       setNewUsername("");
@@ -242,9 +282,7 @@ export function AccessCodesPanel({
           <div className="own-code__row">
             <div>
               <span className="code-label">Your access code</span>
-              <code className="code-value" data-testid="own-access-code">
-                {ownCode}
-              </code>
+              <SecretCode value={ownCode} testId="own-access-code" />
               <span className="code-owner">
                 <UserRound size={13} />
                 {user.displayName} · @{user.username}
@@ -405,9 +443,7 @@ export function AccessCodesPanel({
                   </div>
                 ) : (
                   <div className="user-row__code">
-                    <code className="code-value code-value--small">
-                      {entry.accessCode}
-                    </code>
+                    <SecretCode value={entry.accessCode} small />
                     <CopyCodeButton value={entry.accessCode} />
                     <button
                       type="button"

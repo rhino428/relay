@@ -1,14 +1,16 @@
 import {
   Download,
+  FlaskConical,
+  LoaderCircle,
   Lock,
   MonitorPlay,
   MousePointer2,
-  Palette,
   Plus,
   ShieldCheck,
   X,
 } from "lucide-react";
 import { useState } from "react";
+import { setTestingMode } from "../lib/api";
 import { padCount } from "../lib/format";
 import type { RelayMode } from "../lib/relay";
 import type { Device, ThemeId, UserInfo } from "../types";
@@ -19,7 +21,7 @@ import { DownloadsPanel } from "./DownloadsPanel";
 import { ModeTabs } from "./ModeTabs";
 import { PairingPanel } from "./PairingPanel";
 import { SetupPanel } from "./SetupPanel";
-import { ThemePicker } from "./ThemePicker";
+import { ThemeTab } from "./ThemePicker";
 
 const FEATURES = [
   {
@@ -54,6 +56,7 @@ type DashboardProps = {
   onThemeChange: (theme: ThemeId) => void;
   onOwnCodeChanged: (code: string) => void;
   onPairedDevice: (device: Device) => void;
+  onAccountRefresh: () => Promise<void>;
   onConnect: (device: Device) => void;
   onLock: () => void;
 };
@@ -70,11 +73,31 @@ export function Dashboard({
   onThemeChange,
   onOwnCodeChanged,
   onPairedDevice,
+  onAccountRefresh,
   onConnect,
   onLock,
 }: DashboardProps) {
   const [setupOpen, setSetupOpen] = useState(false);
+  const [testingBusy, setTestingBusy] = useState(false);
+  const [testingError, setTestingError] = useState<string | null>(null);
   const hasDevices = devices.length > 0;
+  const testingMode = Boolean(user?.testingMode);
+
+  const toggleTestingMode = async () => {
+    if (!user?.canUseTestingMode || testingBusy) return;
+    setTestingBusy(true);
+    setTestingError(null);
+    try {
+      await setTestingMode(accessKey, !testingMode);
+      await onAccountRefresh();
+    } catch (err) {
+      setTestingError(
+        err instanceof Error ? err.message : "Could not change testing mode.",
+      );
+    } finally {
+      setTestingBusy(false);
+    }
+  };
   const setupVisible = !hasDevices || setupOpen;
   const onlineCount = devices.filter((device) => device.online).length;
 
@@ -85,9 +108,15 @@ export function Dashboard({
       <header className="topbar">
         <div className="topbar__left">
           <Brand />
-          <nav className="topbar__nav" aria-label="Connection mode">
+          <div className="topbar__nav" aria-label="Connection mode and themes">
             <ModeTabs mode={mode} onChange={onModeChange} />
-          </nav>
+            <ThemeTab
+              theme={theme}
+              onChange={onThemeChange}
+              align="left"
+              placement="down"
+            />
+          </div>
         </div>
         <div className="topbar__right">
           <span className="relay-pill">
@@ -100,6 +129,26 @@ export function Dashboard({
             </span>
           ) : isOwner ? (
             <span className="user-pill">Owner</span>
+          ) : null}
+          {user?.canUseTestingMode ? (
+            <button
+              type="button"
+              className={`btn btn--sm testing-mode-btn${testingMode ? " is-on" : ""}`}
+              aria-pressed={testingMode}
+              disabled={testingBusy}
+              title="Testing mode gives this account owner permissions while it is on."
+              onClick={() => void toggleTestingMode()}
+            >
+              {testingBusy ? (
+                <LoaderCircle size={14} className="spin" />
+              ) : (
+                <FlaskConical size={14} />
+              )}
+              <span>Testing mode</span>
+              <span className="testing-mode-btn__state">
+                {testingMode ? "On" : "Off"}
+              </span>
+            </button>
           ) : null}
           <a
             className="btn btn--ghost btn--sm topbar__downloads"
@@ -121,6 +170,11 @@ export function Dashboard({
       </header>
 
       <main className="dashboard__main">
+        {testingError ? (
+          <p className="form-message form-message--error testing-mode-error" role="alert">
+            {testingError}
+          </p>
+        ) : null}
         <section className="hero">
           <div className="hero__copy">
             <p className="eyebrow">
@@ -223,22 +277,6 @@ export function Dashboard({
               onPaired={onPairedDevice}
               onConnect={onConnect}
             />
-            <section className="panel theme-panel" aria-labelledby="theme-title">
-              <div className="panel__head">
-                <div>
-                  <p className="mono-label">Appearance</p>
-                  <h2 id="theme-title">Pick your theme</h2>
-                </div>
-                <span className="panel__icon">
-                  <Palette size={18} />
-                </span>
-              </div>
-              <p className="panel__lede">
-                Each person can choose how Relay looks. Your choice is saved
-                for your access code on this browser and on your account.
-              </p>
-              <ThemePicker theme={theme} onChange={onThemeChange} />
-            </section>
           </div>
 
           <AccessCodesPanel

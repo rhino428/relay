@@ -147,8 +147,10 @@ the host) closes old Chromebook links too.
 
 ### Themes
 
-Every user can pick a theme: Sky, Midnight, Forest or Sunset. The choice is
-saved on your account and for your access code in this browser.
+The **Themes** tab at the top opens one small panel with a button for every
+available theme: Sky, Midnight, Forest, Sunset, Ocean, Rose, Grape and Sand.
+The theme choices stay in that panel, so they do not take space on the page.
+Your choice is saved on your account and for your access code in this browser.
 
 ### Personal access codes and host pairing
 
@@ -169,28 +171,34 @@ saved on your account and for your access code in this browser.
   Agent and you use the same access code. `Relay-Share.zip` is safe to send
   to anyone: it includes the iPhone app, share guide, and the `Relay-Host`
   folder, with no keys, access codes, or `access-codes.txt`.
-- While a browser is connected, a small notice at the top center of the
-  shared screen says "Someone is controlling this PC". It stays above
-  other windows and closes when the session ends. On Windows, the notice
-  lets mouse clicks pass through and does not take focus from the current
-  window.
+- While a browser is connected, a small notice at the top left corner of
+  the shared screen says "Someone is controlling this PC". It stays above
+  other windows and closes when the session ends. You can drag the notice
+  to any place on the screen. On Windows, it does not take focus from the
+  current window.
 - On the host PC window, type `N` + Enter to randomize the pairing code. This
   also stops the active session and removes old pairings. Type `S` + Enter to
   stop the active session without changing the code.
-- After sign-in, the website **Downloads** panel lists the packs and apps on
-  that relay server: `Relay-Share.zip` on the public relay, plus
-  `Relay-Agent.exe`, `Relay-Server.exe`, and `Relay-unsigned.ipa`. The relay
-  server sends these files only after it accepts the access code. The page
-  shows no download links before sign-in. The four public downloads contain
-  no access codes and no `access-codes.txt` file. `Relay-Pack.zip` stays
-  private because it contains `.env`.
+- After sign-in, the website **Downloads** panel shows only two files:
+  `Relay-unsigned.ipa` and `Relay-Share.zip`. The relay server sends these
+  files only after it accepts the access code. The page shows no download
+  links before sign-in. Both downloads contain no access codes and no
+  `access-codes.txt` file. `Relay-Pack.zip` stays private because it contains
+  `.env`.
 - Only the relay owner can see the user list and add, change or delete
   personal access codes. Regular users cannot delete codes. When the owner
   adds a person, the optional username can use letters, numbers, dots,
   dashes and underscores. Usernames can be any length, from one character to
-  a very long name. The server writes all active codes to `access-codes.txt`
-  on the server computer, with each person's name above their code and the
-  owner key under `Owner`. Keep that file private.
+  a very long name. On the website, access codes are hidden by default.
+  Press the small eye button to show a code.
+- The testing account (`testeraccount`) has a **Testing mode** button. When
+  testing mode is on, that account has owner permissions. Turn it off to
+  return to normal access. Open sessions on owner computers end when you
+  turn it off. The button appears only on the testing account.
+- The server writes all active codes to `access-codes.txt` on the server
+  computer, with each person's name above their code and the owner key under
+  `Owner`. The file updates when someone changes their access code, including
+  their own code. Keep that file private.
 
 ### Physical controllers
 
