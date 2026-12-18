@@ -153,7 +153,7 @@ VERSION = "0.1.0"
 MIN_FPS = 5
 MAX_FPS = 60
 DISCONNECTED_GRACE_SECONDS = 6.0
-NTFY_HEARTBEAT_SECONDS = 25.0
+NTFY_HEARTBEAT_SECONDS = 35.0
 
 # Browser key codes that need the Windows extended-key flag.
 EXTENDED_VKS = {
@@ -1554,7 +1554,7 @@ class RelayAgent:
             lock = asyncio.Lock()
             self._ntfy_publish_lock = lock
         for topic in topics:
-            for attempt in range(3):
+            for attempt in range(4):
                 try:
                     async with lock:
                         await asyncio.to_thread(
@@ -1562,19 +1562,36 @@ class RelayAgent:
                         )
                     break
                 except Exception as exc:
-                    if attempt < 2:
-                        # ntfy allows 60 requests per 5 minutes. Wake up after
-                        # a short pause instead of dropping signaling messages.
-                        await asyncio.sleep(1.5 * (attempt + 1))
+                    code = getattr(exc, "code", None)
+                    retryable = code is None or code == 429 or (
+                        isinstance(code, int) and code >= 500
+                    )
+                    if retryable and attempt < 3:
+                        # ntfy allows 60 requests per 5 minutes and refills
+                        # one every five seconds. Wait long enough for a token
+                        # before dropping an offer or answer.
+                        delay = 2.0 * (attempt + 1)
+                        if code == 429:
+                            retry_after = 0.0
+                            headers = getattr(exc, "headers", None)
+                            if headers is not None:
+                                try:
+                                    retry_after = float(
+                                        headers.get("Retry-After") or 0
+                                    )
+                                except (TypeError, ValueError):
+                                    retry_after = 0.0
+                            delay = min(12.0, max(5.5, retry_after))
+                        await asyncio.sleep(delay)
                         continue
                     now = time.monotonic()
                     if now - getattr(self, "_last_publish_warning", 0.0) > 5.0:
                         self._last_publish_warning = now
-                        code = getattr(exc, "code", None)
                         suffix = f" ({code})" if code else ""
                         log(
                             f"Relay publish warning: {exc.__class__.__name__}{suffix}"
                         )
+                    break
 
     async def send_ws(self, payload: dict[str, Any]) -> None:
         """Send to the right signaling leg for each message or client."""
@@ -2054,7 +2071,9 @@ class RelayAgent:
             if pc is not None and self.pc is not pc:
                 return
             now = time.monotonic()
-            if now - getattr(self, "_last_client_seen", now) > 45.0:
+            # Hidden tabs can throttle timers to about once a minute, so
+            # allow two missed pings before freeing the PC.
+            if now - getattr(self, "_last_client_seen", now) > 120.0:
                 await self.close_peer(notify=False, release_presence=True)
                 return
 

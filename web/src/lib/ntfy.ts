@@ -125,7 +125,8 @@ export async function publishNtfyEnvelope(
   payload: string,
 ): Promise<boolean> {
   if (payload.length > 3900) return false;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  const maxAttempts = 4;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 8000);
     try {
@@ -138,15 +139,19 @@ export async function publishNtfyEnvelope(
         signal: controller.signal,
       });
       if (response.ok) return true;
-      if (attempt >= 2) return false;
+      const retryable = response.status === 429 || response.status >= 500;
+      if (!retryable || attempt >= maxAttempts - 1) return false;
       const retryAfter = Number(response.headers.get("retry-after"));
-      const delay =
+      // ntfy refills at one request every five seconds. A one-second
+      // Retry-After hint is too short when the shared bucket is empty.
+      const refillMs = response.status === 429 ? 5500 : 1500;
+      const hintedMs =
         Number.isFinite(retryAfter) && retryAfter > 0
-          ? Math.min(6000, retryAfter * 1000)
-          : 2000 * (attempt + 1);
-      await wait(delay);
+          ? Math.min(12000, retryAfter * 1000)
+          : 0;
+      await wait(Math.max(refillMs, hintedMs, 2000 * (attempt + 1)));
     } catch {
-      if (attempt >= 2) return false;
+      if (attempt >= maxAttempts - 1) return false;
       await wait(2000 * (attempt + 1));
     } finally {
       clearTimeout(timer);

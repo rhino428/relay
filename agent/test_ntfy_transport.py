@@ -399,6 +399,33 @@ class NtfyTransportTests(unittest.TestCase):
         self.assertGreater(len(published), before)
         self.assertTrue(all(env["k"] == "register" for env in decode_all(published[before:])))
 
+    def test_rate_limited_publish_waits_for_refill_and_retries(self) -> None:
+        agent, _published = make_dual_agent()
+        attempts: list[str] = []
+        sleeps: list[float] = []
+
+        class RateLimited(Exception):
+            code = 429
+            headers = {"Retry-After": "1"}
+
+        def publish(encoded: str, topic: str = "") -> None:
+            attempts.append(topic)
+            if len(attempts) < 3:
+                raise RateLimited("limit reached")
+
+        async def fake_sleep(seconds: float) -> None:
+            sleeps.append(seconds)
+
+        agent._publish_ntfy_topic = publish
+        with mock.patch.object(agent_module.asyncio, "sleep", fake_sleep):
+            asyncio.run(
+                agent._send_ntfy_payload(
+                    {"type": "register", "device": agent.device}
+                )
+            )
+        self.assertEqual(len(attempts), 3)
+        self.assertEqual(sleeps, [5.5, 5.5])
+
     def test_ntfy_stream_request_gets_bye_instead_of_frames(self) -> None:
         agent, published = make_dual_agent()
         asyncio.run(

@@ -509,7 +509,7 @@ export function Session({
       if (phaseRef.current === "starting" && !fallbackStarted) {
         startRelayFallback();
       }
-    }, ntfyMode ? 18000 : 8000);
+    }, ntfyMode ? 40000 : 8000);
 
     void (async () => {
       try {
