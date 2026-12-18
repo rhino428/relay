@@ -109,18 +109,28 @@ export function attachSoftKeyboard(
       reseed();
       return;
     }
-    // Removing the sentinel itself is always one Backspace, even if a keyboard
-    // clears the whole field at once.
+    const baselineTyped = baseline.startsWith(TEXT_INPUT_SENTINEL)
+      ? baseline.slice(TEXT_INPUT_SENTINEL.length)
+      : baseline;
+    // The sentinel is local only. If a delete reaches the sentinel, count only
+    // deleted typed text; deleting from an empty field still sends one key.
     if (
-      baseline === TEXT_INPUT_SENTINEL &&
       value !== TEXT_INPUT_SENTINEL &&
       TEXT_INPUT_SENTINEL.startsWith(value)
     ) {
-      sendKeyTap(8);
+      const { deleted } = diffTextInput(baselineTyped, "");
+      if (deleted > 0) {
+        for (let count = 0; count < deleted; count += 1) sendKeyTap(8);
+      } else {
+        sendKeyTap(8);
+      }
       reseed();
       return;
     }
-    const { deleted, inserted } = diffTextInput(baseline, value);
+    const valueTyped = value.startsWith(TEXT_INPUT_SENTINEL)
+      ? value.slice(TEXT_INPUT_SENTINEL.length)
+      : value;
+    const { deleted, inserted } = diffTextInput(baselineTyped, valueTyped);
     baseline = value;
     for (let count = 0; count < deleted; count += 1) sendKeyTap(8);
     if (inserted) sendRemoteText(inserted);

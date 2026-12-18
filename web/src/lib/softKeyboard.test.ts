@@ -178,6 +178,25 @@ describe("mobile soft keyboard", () => {
     expect(texts).toEqual(["teh", "he "]);
   });
 
+  test("word delete does not count the hidden sentinel as extra deletes", () => {
+    const { fake, keys, texts } = setup();
+    fake.value = TEXT_INPUT_SENTINEL + "hello";
+    fake.dispatch("input", { inputType: "insertText", data: "hello" });
+    fake.value = TEXT_INPUT_SENTINEL.slice(0, -1);
+    fake.dispatch("input", { inputType: "deleteWordBackward" });
+    expect(keys).toEqual([8, 8, 8, 8, 8]);
+    expect(texts).toEqual(["hello"]);
+    expect(fake.value).toBe(TEXT_INPUT_SENTINEL);
+  });
+
+  test("clearing the whole sentinel still sends one Backspace", () => {
+    const { fake, keys } = setup();
+    fake.value = "";
+    fake.dispatch("input", { inputType: "deleteContentBackward" });
+    expect(keys).toEqual([8]);
+    expect(fake.value).toBe(TEXT_INPUT_SENTINEL);
+  });
+
   test("one emoji is one Backspace", () => {
     const { fake, keys, texts } = setup();
     fake.value = TEXT_INPUT_SENTINEL + "😀";
