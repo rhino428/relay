@@ -6,12 +6,14 @@ import {
   LoaderCircle,
   Plus,
   ShieldCheck,
+  Trash2,
   UserRound,
 } from "lucide-react";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   changeOwnAccessCode,
   createUser,
+  deleteUser,
   listUsers,
   setUserAccessCode,
 } from "../lib/api";
@@ -67,6 +69,8 @@ export function AccessCodesPanel({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftCode, setDraftCode] = useState("");
   const [savingId, setSavingId] = useState<string | null>(null);
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [newName, setNewName] = useState("");
   const [newUsername, setNewUsername] = useState("");
   const [newCode, setNewCode] = useState("");
@@ -152,7 +156,15 @@ export function AccessCodesPanel({
 
   const startEdit = (entry: UserInfo) => {
     setEditingId(entry.id);
+    setConfirmingId(null);
     setDraftCode(entry.accessCode);
+    setAdminError(null);
+    setAdminNotice(null);
+  };
+
+  const startDelete = (entry: UserInfo) => {
+    setConfirmingId(entry.id);
+    setEditingId(null);
     setAdminError(null);
     setAdminNotice(null);
   };
@@ -184,6 +196,28 @@ export function AccessCodesPanel({
     }
   };
 
+  const deleteAccess = async (entry: UserInfo) => {
+    if (deletingId) return;
+    setDeletingId(entry.id);
+    setAdminError(null);
+    setAdminNotice(null);
+    try {
+      await deleteUser(accessKey, entry.id);
+      setUsers((current) => current.filter((item) => item.id !== entry.id));
+      setConfirmingId(null);
+      if (editingId === entry.id) setEditingId(null);
+      setAdminNotice(
+        `Deleted access for ${entry.displayName}. Their access code no longer works.`,
+      );
+    } catch (err) {
+      setAdminError(
+        err instanceof Error ? err.message : "Could not delete that access.",
+      );
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
   return (
     <section className="panel access-panel" aria-labelledby="access-title">
       <div className="panel__head">
@@ -197,7 +231,8 @@ export function AccessCodesPanel({
       </div>
       <p className="panel__lede">
         Every person needs their own access code. Only share a code with the
-        person who should control your PCs. You can change codes later.
+        person who should control your PCs. You can change a code or delete
+        access for a person later.
       </p>
 
       {user ? (
@@ -337,6 +372,35 @@ export function AccessCodesPanel({
                       Cancel
                     </button>
                   </div>
+                ) : confirmingId === entry.id ? (
+                  <div className="user-row__confirm">
+                    <span className="user-row__confirm-text">
+                      Delete access for {entry.displayName}?
+                    </span>
+                    <div className="user-row__confirm-actions">
+                      <button
+                        type="button"
+                        className="btn btn--danger btn--sm"
+                        disabled={deletingId === entry.id}
+                        onClick={() => void deleteAccess(entry)}
+                      >
+                        {deletingId === entry.id ? (
+                          <LoaderCircle size={14} className="spin" />
+                        ) : (
+                          <Trash2 size={14} />
+                        )}
+                        {deletingId === entry.id ? "Deleting" : "Delete access"}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn--ghost btn--sm"
+                        disabled={deletingId === entry.id}
+                        onClick={() => setConfirmingId(null)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
                 ) : (
                   <div className="user-row__code">
                     <code className="code-value code-value--small">
@@ -351,6 +415,17 @@ export function AccessCodesPanel({
                       <KeyRound size={14} />
                       Change
                     </button>
+                    {entry.role === "owner" ? null : (
+                      <button
+                        type="button"
+                        className="btn btn--danger btn--sm"
+                        onClick={() => startDelete(entry)}
+                        aria-label={`Delete access for ${entry.displayName}`}
+                      >
+                        <Trash2 size={14} />
+                        Delete access
+                      </button>
+                    )}
                   </div>
                 )}
               </div>

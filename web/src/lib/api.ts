@@ -2,7 +2,7 @@ import { relayApiUrl } from "./relay";
 import type { Device, DownloadFile, ThemeId, UserInfo } from "../types";
 
 type ApiOptions = {
-  method?: "GET" | "POST" | "PUT";
+  method?: "GET" | "POST" | "PUT" | "DELETE";
   key?: string | null;
   body?: Record<string, unknown>;
   clientId?: string;
@@ -84,6 +84,16 @@ export function setUserAccessCode(
     method: "POST",
     key,
     body: { accessCode },
+  });
+}
+
+export function deleteUser(
+  key: string,
+  userId: string,
+): Promise<{ ok: boolean; user: UserInfo }> {
+  return apiRequest(`/api/users/${encodeURIComponent(userId)}`, {
+    method: "DELETE",
+    key,
   });
 }
 

@@ -1337,7 +1337,22 @@ html[data-theme="sunset"] .seg button.is-active {
 }
 
 .user-row__code,
-.user-row__edit {
+.user-row__edit,
+.user-row__confirm {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.user-row__confirm-text {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--red);
+}
+
+.user-row__confirm-actions {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -1446,7 +1461,9 @@ html[data-theme="sunset"] .seg button.is-active {
   }
 
   .user-row__code,
-  .user-row__edit {
+  .user-row__edit,
+  .user-row__confirm,
+  .user-row__confirm-actions {
     justify-content: flex-start;
   }
 

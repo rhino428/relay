@@ -729,6 +729,45 @@ export class AccountsStore {
     return toUser(this.getUserRow(id)!);
   }
 
+  deleteAccessUser(targetUserId: string): User {
+    const target = this.getUserRow(targetUserId);
+    if (!target) {
+      throw new AccountError(404, "user_not_found", "User not found.");
+    }
+    if (target.role === "owner") {
+      throw new AccountError(
+        400,
+        "cannot_delete_owner",
+        "The owner account cannot be deleted.",
+      );
+    }
+    const removeShares = this.db.prepare(
+      `DELETE FROM device_shares
+       WHERE user_id = ?
+          OR device_id IN (SELECT id FROM devices WHERE owner_user_id = ?)`,
+    );
+    const detachDevices = this.db.prepare(
+      `UPDATE devices
+       SET owner_user_id = NULL, paired_at = NULL, updated_at = ?
+       WHERE owner_user_id = ?`,
+    );
+    const clearInviteUses = this.db.prepare(
+      "UPDATE invites SET used_by = NULL WHERE used_by = ?",
+    );
+    const removeSessions = this.db.prepare(
+      "DELETE FROM sessions WHERE user_id = ?",
+    );
+    const removeUser = this.db.prepare("DELETE FROM users WHERE id = ?");
+    this.db.transaction(() => {
+      removeShares.run(targetUserId, targetUserId);
+      detachDevices.run(now(), targetUserId);
+      clearInviteUses.run(targetUserId);
+      removeSessions.run(targetUserId);
+      removeUser.run(targetUserId);
+    })();
+    return toUser(target);
+  }
+
   setAccessCode(targetUserId: string, input: string): User {
     const target = this.getUserRow(targetUserId);
     if (!target) {

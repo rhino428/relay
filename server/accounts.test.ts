@@ -219,6 +219,52 @@ describe("personal access codes and themes", () => {
     expect(store.getUser(theo.id)?.theme).toBe("midnight");
     expect(store.getUser(bob.id)?.theme).toBe("sky");
   });
+
+  test("deletes a user, signs them out, and removes their access", async () => {
+    const owner = await ownerId();
+    const invite = store.createInvite(owner);
+    const joined = await store.acceptInvite({
+      code: invite.code,
+      username: "friend",
+      password: "friend-password",
+    });
+    expect(store.authenticate(joined.token)?.id).toBe(joined.user.id);
+
+    const bob = await store.createAccessUser({
+      displayName: "Bob",
+      username: "bob",
+      accessCode: "bob12345",
+    });
+    store.registerDevice({ deviceId: "pc-bob-own123", info: {} });
+    const pairing = store.createPairingCode("pc-bob-own123");
+    store.claimPairingCode(pairing.code, bob.id);
+    expect(store.getDevice("pc-bob-own123")?.ownerUserId).toBe(bob.id);
+    store.shareDevice(bob.id, "pc-bob-own123", { userId: joined.user.id });
+    expect(store.getDeviceAccess(joined.user.id, "pc-bob-own123")).toBe(
+      "control",
+    );
+
+    store.registerDevice({ deviceId: "pc-shared-123", info: {} });
+    store.redeemHostCode(store.ensureHostCode("pc-shared-123"), bob.id);
+    expect(store.getDeviceAccess(bob.id, "pc-shared-123")).toBe("control");
+
+    const deleted = store.deleteAccessUser(bob.id);
+    expect(deleted.id).toBe(bob.id);
+    expect(store.findUserByAccessCode("bob12345")).toBeNull();
+    expect(store.listAllUsers().some((user) => user.id === bob.id)).toBe(false);
+    expect(store.getDeviceAccess(bob.id, "pc-shared-123")).toBeNull();
+    expect(store.getDeviceAccess(joined.user.id, "pc-bob-own123")).toBeNull();
+    expect(store.getDevice("pc-bob-own123")?.ownerUserId).toBeNull();
+    expect(store.getDevice("pc-shared-123")).not.toBeNull();
+
+    const signedOut = store.deleteAccessUser(joined.user.id);
+    expect(signedOut.id).toBe(joined.user.id);
+    expect(store.authenticate(joined.token)).toBeNull();
+    expect(store.listAllUsers().map((user) => user.username)).toEqual(["owner"]);
+
+    expect(() => store.deleteAccessUser("usr-missing")).toThrow(AccountError);
+    expect(() => store.deleteAccessUser(owner)).toThrow(AccountError);
+  });
 });
 
 describe("host pairing codes", () => {

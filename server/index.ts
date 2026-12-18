@@ -1,6 +1,6 @@
 import type { ServerWebSocket } from "bun";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, resolve, sep } from "node:path";
 import {
   AccountError,
@@ -58,7 +58,9 @@ const DATA_DIR =
 const ACCESS_CODES_FILE =
   process.env.RELAY_ACCESS_CODES_FILE?.trim() ||
   resolve(APP_DIR, "access-codes.txt");
-const store = new AccountsStore(resolve(DATA_DIR, "relay.sqlite"));
+const DATABASE_PATH = resolve(DATA_DIR, "relay.sqlite");
+const freshDatabase = !existsSync(DATABASE_PATH);
+const store = new AccountsStore(DATABASE_PATH);
 
 // Keep a private text file on the server computer with the owner key and each
 // active user's name above their access code.
@@ -80,11 +82,15 @@ function writeAccessCodesFile(): void {
   }
 }
 
-await store.ensureSeedUser({
-  username: "gage",
-  displayName: "Gage",
-  accessCode: "$",
-});
+// Seed the first example person only on a new database. A user the owner
+// deletes later must stay deleted after a server restart.
+if (freshDatabase) {
+  await store.ensureSeedUser({
+    username: "gage",
+    displayName: "Gage",
+    accessCode: "$",
+  });
+}
 writeAccessCodesFile();
 
 /* ------------------------------------------------------------------ */
@@ -766,7 +772,7 @@ async function serveStatic(pathname: string): Promise<Response> {
 const API_HEADERS: Record<string, string> = {
   ...SECURITY_HEADERS,
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
+  "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
   "Access-Control-Allow-Headers": "Authorization, Content-Type, Client-Id, X-Relay-Client, X-Relay-Key",
   "Cache-Control": "no-store",
 };
@@ -961,6 +967,33 @@ async function handleApi(request: Request, url: URL, ip: string): Promise<Respon
       disconnectUser(updated.id);
       writeAccessCodesFile();
       return apiJson({ user: publicUser(updated) });
+    } catch (err) {
+      return apiError(err);
+    }
+  }
+
+  const userMatch = path.match(/^\/api\/users\/([^/]+)$/);
+  if (userMatch && request.method === "DELETE") {
+    if (!isOwner) {
+      return apiError(
+        new AccountError(403, "forbidden", "Only the owner can delete access."),
+      );
+    }
+    try {
+      const targetId = decodeURIComponent(userMatch[1]);
+      if (auth.user?.id === targetId) {
+        return apiError(
+          new AccountError(
+            400,
+            "cannot_delete_self",
+            "You cannot delete your own access.",
+          ),
+        );
+      }
+      const deleted = store.deleteAccessUser(targetId);
+      disconnectUser(deleted.id);
+      writeAccessCodesFile();
+      return apiJson({ ok: true, user: publicUser(deleted) });
     } catch (err) {
       return apiError(err);
     }
@@ -1187,6 +1220,11 @@ const server = Bun.serve<WSData>({
     close(ws) {
       if (ws.data.role === "web") {
         webClients.delete(ws.data.id);
+        for (const [deviceId, clientId] of Array.from(activeSessions.entries())) {
+          if (clientId === ws.data.id) {
+            endActiveSession(deviceId, "The browser disconnected.", ws.data.id);
+          }
+        }
         return;
       }
 

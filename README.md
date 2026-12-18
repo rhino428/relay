@@ -154,6 +154,11 @@ saved on your account and for your access code in this browser.
   next time. `Relay-Share.zip` is safe to send to anyone: it includes the
   iPhone app, share guide, and the `Relay-Host` folder, with no keys or access
   codes.
+- While a browser is connected, a small notice at the top center of the
+  shared screen says "Someone is controlling this PC". It stays above
+  other windows and closes when the session ends. On Windows, the notice
+  lets mouse clicks pass through and does not take focus from the current
+  window.
 - On the host PC window, type `N` + Enter to randomize the pairing code. This
   also stops the active session and removes old pairings. Type `S` + Enter to
   stop the active session without changing the code.
@@ -164,9 +169,10 @@ saved on your account and for your access code in this browser.
   shows no download links before sign-in. `Relay-Pack.zip` stays private
   because it contains `.env`.
 - The relay owner signs in with the server access key to see the user list
-  and change or add personal access codes. The server writes all active codes
-  to `access-codes.txt` on the server computer, with each person's name above
-  their code and the owner key under `Owner`. Keep that file private.
+  and add, change or delete personal access codes. The server writes all
+  active codes to `access-codes.txt` on the server computer, with each
+  person's name above their code and the owner key under `Owner`. Keep that
+  file private.
 
 ### Physical controllers
 
@@ -299,6 +305,7 @@ with `--width 2560 --height 1440`.
 ```text
 agent/
   agent.py            host agent
+  control_notice.py   always-on-top notice shown during a session
   requirements.txt
 server/
   index.ts            signaling relay and static server
