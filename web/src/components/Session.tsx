@@ -1593,7 +1593,7 @@ export function Session({
               className={mouseMode === "game" ? "is-active" : ""}
               onClick={() => changeMouseMode("game")}
               aria-pressed={mouseMode === "game"}
-              title="Game mouse: pointer lock for relative movement"
+              title="Game mouse: pointer lock for relative movement (use for Roblox). Click the screen to start."
             >
               <Gamepad2 size={13} />
               <span>Game</span>
@@ -1737,7 +1737,7 @@ export function Session({
             ? mouseMode === "game"
               ? `Touch ${TOUCH_BUILD}: drag to look, tap to click, hold to right-click, tap text to type.`
               : `Touch ${TOUCH_BUILD}: drag moves, tap clicks, hold right-clicks, tap text to type.`
-            : "Click the screen to send mouse and keyboard input"}
+            : "Click the screen to send mouse and keyboard input. For Roblox, select Game mouse."}
         </div>
       ) : null}
 

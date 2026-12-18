@@ -86,6 +86,14 @@ export const DEFAULT_GAMEPAD_LAYOUT: Record<GamepadControlId, LayoutBox> = {
   start: { x: 0.57, y: 0.25, w: 0.07, h: 0.085 },
 };
 
+export const FUNCTION_KEY_OPTIONS: KeyOption[] = Array.from(
+  { length: 12 },
+  (_, index) => {
+    const number = index + 1;
+    return { key: `F${number}`, label: `F${number}`, vk: 111 + number };
+  },
+);
+
 export const KEY_OPTIONS: KeyOption[] = [
   { key: "W", label: "W", vk: 87 },
   { key: "A", label: "A", vk: 65 },
@@ -106,6 +114,7 @@ export const KEY_OPTIONS: KeyOption[] = [
   { key: "3", label: "3", vk: 51 },
   { key: "4", label: "4", vk: 52 },
   { key: "5", label: "5", vk: 53 },
+  ...FUNCTION_KEY_OPTIONS,
   { key: "Space", label: "Space", vk: 32 },
   { key: "Shift", label: "Shift", vk: 16 },
   { key: "Ctrl", label: "Ctrl", vk: 17 },

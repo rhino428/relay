@@ -25,6 +25,7 @@ import {
 } from "react";
 import {
   DEFAULT_MOUSE_LAYOUT,
+  FUNCTION_KEY_OPTIONS,
   GAMEPAD_CONSTRAINTS,
   GAMEPAD_CONTROL_IDS,
   KEY_OPTIONS,
@@ -783,7 +784,10 @@ export function GamingControls({ sendControl, onClose }: GamingControlsProps) {
         <button
           type="button"
           className="pad-chip pad-chip--close"
-          onClick={() => setBarHidden(true)}
+          onClick={() => {
+            releaseEverything();
+            setBarHidden(true);
+          }}
           aria-label="Hide gaming controls bar"
           title="Hide gaming controls bar"
         >
@@ -801,6 +805,27 @@ export function GamingControls({ sendControl, onClose }: GamingControlsProps) {
         </button>
       </div>
       )}
+
+      {!barHidden && !editing && mode === "keyboard" ? (
+        <div
+          className="pad-fkeys"
+          role="group"
+          aria-label="Function keys"
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          {FUNCTION_KEY_OPTIONS.map((option) => (
+            <HoldButton
+              key={option.key}
+              className="pad-fkey"
+              editing={editing}
+              onHold={(down) => sendKey(option.vk, down)}
+              title={`Key ${option.label}`}
+            >
+              {option.label}
+            </HoldButton>
+          ))}
+        </div>
+      ) : null}
 
       <div className="gaming__rotate" role="note">
         <Smartphone size={28} />

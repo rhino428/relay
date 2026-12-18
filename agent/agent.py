@@ -900,6 +900,151 @@ BUTTONS = {
     2: Button.right,
 }
 
+_WIN_MOVE = 0x0001
+_WIN_LEFTDOWN = 0x0002
+_WIN_LEFTUP = 0x0004
+_WIN_RIGHTDOWN = 0x0008
+_WIN_RIGHTUP = 0x0010
+_WIN_MIDDLEDOWN = 0x0020
+_WIN_MIDDLEUP = 0x0040
+_WIN_WHEEL = 0x0800
+_WIN_HWHEEL = 0x1000
+_WIN_VIRTUALDESK = 0x4000
+_WIN_ABSOLUTE = 0x8000
+_WIN_BUTTON_FLAGS = {
+    Button.left: (_WIN_LEFTDOWN, _WIN_LEFTUP),
+    Button.right: (_WIN_RIGHTDOWN, _WIN_RIGHTUP),
+    Button.middle: (_WIN_MIDDLEDOWN, _WIN_MIDDLEUP),
+}
+_WHEEL_DELTA = 120
+_IS_WINDOWS = platform.system() == "Windows"
+_WindowsMouseInput: Any = None
+_SEND_INPUT: Any = None
+_USER32: Any = None
+_WIN_INPUT_SIZE = 0
+
+
+def _normalize_absolute(
+    px: int, py: int, bounds: tuple[int, int, int, int]
+) -> tuple[int, int]:
+    left, top, width, height = bounds
+    width = max(1, int(width))
+    height = max(1, int(height))
+    nx = int(round((float(px) - left) * 65535.0 / max(1, width - 1)))
+    ny = int(round((float(py) - top) * 65535.0 / max(1, height - 1)))
+    return max(0, min(65535, nx)), max(0, min(65535, ny))
+
+
+if _IS_WINDOWS:
+
+    class _WinMouseInput(ctypes.Structure):
+        _fields_ = [
+            ("dx", ctypes.c_int32),
+            ("dy", ctypes.c_int32),
+            ("mouseData", ctypes.c_uint32),
+            ("dwFlags", ctypes.c_uint32),
+            ("time", ctypes.c_uint32),
+            ("dwExtraInfo", ctypes.c_void_p),
+        ]
+
+    class _WinInputUnion(ctypes.Union):
+        _fields_ = [("mi", _WinMouseInput)]
+
+    class _WinInput(ctypes.Structure):
+        _fields_ = [("type", ctypes.c_uint32), ("u", _WinInputUnion)]
+
+    class _WinPoint(ctypes.Structure):
+        _fields_ = [("x", ctypes.c_int32), ("y", ctypes.c_int32)]
+
+    class _WinRect(ctypes.Structure):
+        _fields_ = [
+            ("left", ctypes.c_int32),
+            ("top", ctypes.c_int32),
+            ("right", ctypes.c_int32),
+            ("bottom", ctypes.c_int32),
+        ]
+
+    class _WinCursorInfo(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", ctypes.c_uint32),
+            ("flags", ctypes.c_uint32),
+            ("hCursor", ctypes.c_void_p),
+            ("ptScreenPos", _WinPoint),
+        ]
+
+    _USER32 = ctypes.windll.user32
+    _USER32.GetSystemMetrics.argtypes = (ctypes.c_int,)
+    _USER32.GetSystemMetrics.restype = ctypes.c_int
+    _USER32.GetClipCursor.argtypes = (ctypes.POINTER(_WinRect),)
+    _USER32.GetClipCursor.restype = ctypes.c_int
+    _USER32.GetCursorInfo.argtypes = (ctypes.POINTER(_WinCursorInfo),)
+    _USER32.GetCursorInfo.restype = ctypes.c_int
+    _SEND_INPUT = _USER32.SendInput
+    _SEND_INPUT.argtypes = (
+        ctypes.c_uint32,
+        ctypes.POINTER(_WinInput),
+        ctypes.c_int,
+    )
+    _SEND_INPUT.restype = ctypes.c_uint32
+    _WIN_INPUT_SIZE = ctypes.sizeof(_WinInput)
+
+    class _WindowsMouseInput:
+        """Injects mouse input into the Windows input stream.
+
+        SendInput events reach games that ignore SetCursorPos (for example
+        Roblox). Relative moves use raw mouse motion and do not clamp to the
+        screen edge.
+        """
+
+        def send(self, flags: int, dx: int = 0, dy: int = 0, data: int = 0) -> bool:
+            event = _WinInput()
+            event.type = 0  # INPUT_MOUSE
+            event.u.mi.dx = int(dx)
+            event.u.mi.dy = int(dy)
+            event.u.mi.mouseData = int(data) & 0xFFFFFFFF
+            event.u.mi.dwFlags = int(flags) & 0xFFFFFFFF
+            event.u.mi.time = 0
+            event.u.mi.dwExtraInfo = None
+            try:
+                sent = _SEND_INPUT(1, ctypes.byref(event), _WIN_INPUT_SIZE)
+            except Exception:
+                return False
+            return int(sent) == 1
+
+        def bounds(self) -> tuple[int, int, int, int]:
+            width = int(_USER32.GetSystemMetrics(78))
+            height = int(_USER32.GetSystemMetrics(79))
+            if width <= 0 or height <= 0:
+                return (
+                    0,
+                    0,
+                    max(1, int(_USER32.GetSystemMetrics(0))),
+                    max(1, int(_USER32.GetSystemMetrics(1))),
+                )
+            return (
+                int(_USER32.GetSystemMetrics(76)),
+                int(_USER32.GetSystemMetrics(77)),
+                width,
+                height,
+            )
+
+        def captured(self) -> bool:
+            info = _WinCursorInfo()
+            info.cbSize = ctypes.sizeof(_WinCursorInfo)
+            if _USER32.GetCursorInfo(ctypes.byref(info)):
+                if (int(info.flags) & 0x0001) == 0:
+                    return True
+            rect = _WinRect()
+            if _USER32.GetClipCursor(ctypes.byref(rect)):
+                screen_w = max(1, int(_USER32.GetSystemMetrics(0)))
+                screen_h = max(1, int(_USER32.GetSystemMetrics(1)))
+                clip_w = int(rect.right) - int(rect.left)
+                clip_h = int(rect.bottom) - int(rect.top)
+                if clip_w > 0 and clip_h > 0:
+                    if clip_w * 2 < screen_w or clip_h * 2 < screen_h:
+                        return True
+            return False
+
 
 class InputController:
     def __init__(
@@ -908,9 +1053,16 @@ class InputController:
         mouse: Any = None,
         keyboard: Any = None,
         enable_virtual_gamepad: bool = True,
+        native_mouse: Any = None,
     ) -> None:
         self._mouse = mouse if mouse is not None else MouseController()
         self._keyboard = keyboard if keyboard is not None else KeyboardController()
+        if native_mouse is None and mouse is None and _IS_WINDOWS:
+            native_mouse = _WindowsMouseInput()
+        self._native_mouse = native_mouse
+        self._move_lock = threading.Lock()
+        self._last_absolute: Optional[tuple[int, int, float]] = None
+        self._relative_remainder = (0.0, 0.0)
         self._region = region
         self._keys: set[int] = set()
         self._buttons: set[int] = set()
@@ -950,10 +1102,90 @@ class InputController:
         ny = max(0.0, min(1.0, float(y)))
         return left + int(round(nx * width)), top + int(round(ny * height))
 
+    def _native_captured(self) -> bool:
+        native = self._native_mouse
+        if native is None:
+            return False
+        try:
+            return bool(native.captured())
+        except Exception:
+            return False
+
+    def _send_native_relative_pixels(self, dx: float, dy: float) -> None:
+        native = self._native_mouse
+        if native is None:
+            return
+        ax = self._relative_remainder[0] + float(dx)
+        ay = self._relative_remainder[1] + float(dy)
+        step_x = int(ax)
+        step_y = int(ay)
+        self._relative_remainder = (ax - step_x, ay - step_y)
+        if step_x != 0 or step_y != 0:
+            native.send(_WIN_MOVE, step_x, step_y, 0)
+
+    def _move_native_absolute_pixels(self, px: int, py: int) -> None:
+        native = self._native_mouse
+        if native is None:
+            return
+        now = time.monotonic()
+        if self._native_captured():
+            # A game has locked and hidden the cursor. Absolute positions do
+            # not turn the camera there, so turn the movement into raw
+            # relative motion.
+            previous = self._last_absolute
+            if previous is not None:
+                last_x, last_y, last_at = previous
+                dx = px - last_x
+                dy = py - last_y
+                elapsed = now - last_at
+                region_w = max(1, int(self._region["width"]))
+                region_h = max(1, int(self._region["height"]))
+                if (
+                    0.0 <= elapsed <= 0.3
+                    and (dx != 0 or dy != 0)
+                    and abs(dx) <= region_w * 0.5
+                    and abs(dy) <= region_h * 0.5
+                ):
+                    self._send_native_relative_pixels(dx, dy)
+            self._last_absolute = (px, py, now)
+            return
+        self._last_absolute = (px, py, now)
+        bounds_fn = getattr(native, "bounds", None)
+        if callable(bounds_fn):
+            bounds = bounds_fn()
+        else:
+            bounds = (0, 0, int(self._region["width"]), int(self._region["height"]))
+        nx, ny = _normalize_absolute(px, py, bounds)
+        native.send(_WIN_MOVE | _WIN_ABSOLUTE | _WIN_VIRTUALDESK, nx, ny, 0)
+
+    def _mouse_button_event(self, target: Any, pressed: bool) -> None:
+        native = self._native_mouse
+        if native is not None:
+            flags = _WIN_BUTTON_FLAGS.get(target)
+            if flags is not None:
+                native.send(flags[0] if pressed else flags[1], 0, 0, 0)
+                return
+        if pressed:
+            self._mouse.press(target)
+        else:
+            self._mouse.release(target)
+
     def move_absolute(self, x: float, y: float) -> None:
-        self._mouse.position = self._absolute_point(x, y)
+        px, py = self._absolute_point(x, y)
+        if self._native_mouse is None:
+            self._mouse.position = (px, py)
+            return
+        with self._move_lock:
+            self._move_native_absolute_pixels(px, py)
 
     def move_relative(self, dx: float, dy: float) -> None:
+        if self._native_mouse is not None:
+            px = float(dx) * self._region["width"]
+            py = float(dy) * self._region["height"]
+            with self._move_lock:
+                self._last_absolute = None
+                self._send_native_relative_pixels(px, py)
+            return
         current_x, current_y = self._mouse.position
         left = self._region["left"]
         top = self._region["top"]
@@ -979,15 +1211,28 @@ class InputController:
         if pressed:
             if x is not None and y is not None:
                 self.move_absolute(x, y)
-            self._mouse.press(target)
+            self._mouse_button_event(target, True)
             self._buttons.add(button)
         else:
             try:
-                self._mouse.release(target)
+                self._mouse_button_event(target, False)
             finally:
                 self._buttons.discard(button)
 
     def scroll(self, dx: int, dy: int) -> None:
+        if self._native_mouse is not None:
+            dx_steps = int(dx)
+            dy_steps = int(dy)
+            with self._move_lock:
+                if dy_steps:
+                    self._native_mouse.send(
+                        _WIN_WHEEL, 0, 0, dy_steps * _WHEEL_DELTA
+                    )
+                if dx_steps:
+                    self._native_mouse.send(
+                        _WIN_HWHEEL, 0, 0, dx_steps * _WHEEL_DELTA
+                    )
+            return
         self._mouse.scroll(int(dx), int(dy))
 
     def type_text(self, text: str) -> None:
@@ -1020,7 +1265,7 @@ class InputController:
             if target is None:
                 continue
             try:
-                self._mouse.release(target)
+                self._mouse_button_event(target, False)
             except Exception:
                 pass
         self._buttons.clear()
@@ -1101,7 +1346,7 @@ class InputController:
             self._gp_mouse_buttons.add(index)
             if button in self._buttons:
                 return
-            self._mouse.press(target)
+            self._mouse_button_event(target, True)
             return
         if index not in self._gp_mouse_buttons:
             return
@@ -1109,7 +1354,7 @@ class InputController:
         if button in self._buttons:
             return
         try:
-            self._mouse.release(target)
+            self._mouse_button_event(target, False)
         except Exception:
             pass
 
