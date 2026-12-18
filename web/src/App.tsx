@@ -75,6 +75,7 @@ export default function App() {
     reconnect,
     refreshAccount,
     notePairedDevice,
+    pairWithNtfyCode,
   } = useRelaySocket(key, mode);
 
   useEffect(() => {
@@ -227,6 +228,7 @@ export default function App() {
       onThemeChange={handleThemeChange}
       onOwnCodeChanged={handleOwnCodeChanged}
       onPairedDevice={notePairedDevice}
+      onPairLocal={pairWithNtfyCode}
       onAccountRefresh={refreshAccount}
       onConnect={(device) => setActiveDevice(device)}
       onLock={handleLock}

@@ -11,6 +11,7 @@ import { ApiError, getMe, listDevices } from "../lib/api";
 import {
   NTFY_ONLINE_TTL_MS,
   decodeNtfyEnvelope,
+  deriveNtfyDeviceTopic,
   deriveNtfyTopic,
   encodeNtfyEnvelope,
   normalizeRelayKey,
@@ -170,6 +171,7 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
   const ntfyOpenTopicsRef = useRef<Set<string>>(new Set());
   const ntfyRefreshRef = useRef<(() => void) | null>(null);
   const ntfyNotePairedRef = useRef<((device: Device) => void) | null>(null);
+  const ntfyPairRef = useRef<((code: string) => Promise<Device>) | null>(null);
   const sendQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
@@ -212,6 +214,15 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
       const extraRetryTimers = new Map<string, number>();
       const desiredTopics = new Set<string>();
       const openTopics = new Set<string>();
+      const pairTopics = new Set<string>();
+      const pendingPairs = new Map<
+        string,
+        {
+          resolve: (device: Device) => void;
+          reject: (error: Error) => void;
+          timer: number;
+        }
+      >();
       ntfyDeviceTopicsRef.current = new Map();
       ntfyOpenTopicsRef.current = openTopics;
       if (!ntfyClientIdRef.current) ntfyClientIdRef.current = makeClientId();
@@ -295,20 +306,31 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
         setDevices(result);
       };
 
+      const mergeServerDevices = (devices: Device[]) => {
+        for (const device of devices) {
+          if (!device || typeof device.id !== "string") continue;
+          const existing = pairedDevices.get(device.id);
+          const ntfyTopic =
+            (typeof device.ntfyTopic === "string" && device.ntfyTopic) ||
+            (typeof existing?.ntfyTopic === "string" && existing.ntfyTopic) ||
+            undefined;
+          pairedDevices.set(device.id, {
+            ...(existing ?? {}),
+            ...device,
+            ...(ntfyTopic ? { ntfyTopic } : {}),
+          });
+        }
+      };
+
       const refreshPairedDevices = () => {
         if (stopped || authFailed || !apiReachable) return;
         void (async () => {
           try {
             const response = await listDevices(key);
             if (stopped) return;
-            pairedDevices.clear();
-            for (const device of Array.isArray(response.devices)
-              ? response.devices
-              : []) {
-              if (device && typeof device.id === "string") {
-                pairedDevices.set(device.id, device);
-              }
-            }
+            mergeServerDevices(
+              Array.isArray(response.devices) ? response.devices : [],
+            );
             syncDeviceTopics();
             publishDevices();
           } catch (err) {
@@ -360,10 +382,20 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
           .catch(() => {});
       };
 
-      const publishEnvelope = (envelope: RelayEnvelope) => {
-        const activeTopic = topic || ntfyTopicRef.current;
-        if (!activeTopic) return;
-        publishEnvelopeTo(activeTopic, envelope);
+      const publishEnvelopeNow = (
+        targetTopic: string,
+        envelope: RelayEnvelope,
+      ) => {
+        if (!targetTopic) return;
+        void (async () => {
+          try {
+            const encoded = await encodeNtfyEnvelope(envelope);
+            if (stopped) return;
+            await publishNtfyEnvelope(ntfyHttpBase, targetTopic, encoded);
+          } catch {
+            // Hello messages are best effort.
+          }
+        })();
       };
 
       const subscribeTopic = (targetTopic: string) => {
@@ -382,12 +414,14 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
         current.onopen = () => {
           if (stopped || extraSockets.get(targetTopic) !== current) return;
           openTopics.add(targetTopic);
-          publishEnvelopeTo(targetTopic, { v: 1, k: "hello", from: clientId });
+          publishEnvelopeNow(targetTopic, { v: 1, k: "hello", from: clientId });
         };
         current.onmessage = (event) => {
           if (stopped || extraSockets.get(targetTopic) !== current) return;
           const raw = String(event.data);
-          messageQueue = messageQueue.then(() => handleRaw(raw)).catch(() => {});
+          messageQueue = messageQueue
+            .then(() => handleRaw(raw, targetTopic))
+            .catch(() => {});
         };
         current.onclose = () => {
           openTopics.delete(targetTopic);
@@ -417,6 +451,11 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
           if (typeof rawTopic !== "string" || !rawTopic) continue;
           nextDeviceTopics.set(id, rawTopic);
           if (rawTopic !== ntfyTopicRef.current) desired.add(rawTopic);
+        }
+        for (const pairTopic of pairTopics) {
+          if (pairTopic && pairTopic !== ntfyTopicRef.current) {
+            desired.add(pairTopic);
+          }
         }
         ntfyDeviceTopicsRef.current = nextDeviceTopics;
         writeCachedDevices(key, pairedDevices);
@@ -471,14 +510,9 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
           try {
             const response = await listDevices(key);
             if (stopped) return false;
-            pairedDevices.clear();
-            for (const device of Array.isArray(response.devices)
-              ? response.devices
-              : []) {
-              if (device && typeof device.id === "string") {
-                pairedDevices.set(device.id, device);
-              }
-            }
+            mergeServerDevices(
+              Array.isArray(response.devices) ? response.devices : [],
+            );
           } catch (err) {
             if (
               err instanceof ApiError &&
@@ -518,7 +552,7 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
         }
       };
 
-      const handleRaw = async (raw: string) => {
+      const handleRaw = async (raw: string, sourceTopic = "") => {
         let frame: { event?: string; message?: unknown };
         try {
           frame = JSON.parse(raw) as { event?: string; message?: unknown };
@@ -555,17 +589,41 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
             });
           }
           const base = pairedDevices.get(candidate.id);
+          const pairTopic = sourceTopic.startsWith("relay-d-")
+            ? sourceTopic
+            : undefined;
+          const nextTopic =
+            base?.ntfyTopic ||
+            (typeof candidate.ntfyTopic === "string" && candidate.ntfyTopic
+              ? candidate.ntfyTopic
+              : undefined) ||
+            pairTopic;
           const next = {
             ...(base ?? {}),
             ...(candidate as Device),
             online: true,
             busy: Boolean(record.busy),
+            ...(nextTopic ? { ntfyTopic: nextTopic } : {}),
           } as Device;
           ntfyDevices.set(next.id, {
             device: next,
             busy: Boolean(record.busy),
             lastSeen: Date.now(),
           });
+          const pending = pairTopic ? pendingPairs.get(pairTopic) : undefined;
+          if (pending && pairTopic) {
+            window.clearTimeout(pending.timer);
+            pendingPairs.delete(pairTopic);
+            pairTopics.delete(pairTopic);
+            pairedDevices.set(next.id, next);
+            syncDeviceTopics();
+            publishDevices();
+            pending.resolve(next);
+            return;
+          }
+          if (pairedDevices.has(next.id)) {
+            pairedDevices.set(next.id, next);
+          }
           publishDevices();
           return;
         }
@@ -580,16 +638,61 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
         }
       };
 
+      const pairWithLocalCode = async (code: string): Promise<Device> => {
+        if (stopped || authFailed) {
+          throw new Error("Relay is not ready. Reload the page and try again.");
+        }
+        const normalized = normalizeRelayKey(code);
+        if (normalized.length < 4) {
+          throw new Error("Enter the pairing code shown on the host PC.");
+        }
+        if (!topic) topic = await deriveNtfyTopic(key);
+        if (stopped) {
+          throw new Error("Relay closed. Reload the page and try again.");
+        }
+        ntfyTopicRef.current = topic;
+        const pairTopic = await deriveNtfyDeviceTopic(code);
+        if (stopped) {
+          throw new Error("Relay closed. Reload the page and try again.");
+        }
+        return await new Promise<Device>((resolve, reject) => {
+          const existing = pendingPairs.get(pairTopic);
+          if (existing) {
+            window.clearTimeout(existing.timer);
+            pendingPairs.delete(pairTopic);
+            pairTopics.delete(pairTopic);
+          }
+          const timer = window.setTimeout(() => {
+            const current = pendingPairs.get(pairTopic);
+            if (current && current.timer === timer) {
+              pendingPairs.delete(pairTopic);
+              pairTopics.delete(pairTopic);
+              syncDeviceTopics();
+              reject(
+                new Error(
+                  "No PC answered that code. Check the code and make sure Relay Agent is open on the PC.",
+                ),
+              );
+            }
+          }, 12000);
+          pendingPairs.set(pairTopic, { resolve, reject, timer });
+          pairTopics.add(pairTopic);
+          syncDeviceTopics();
+          const pairSocket = extraSockets.get(pairTopic);
+          if (pairSocket && pairSocket.readyState === WebSocket.OPEN) {
+            publishEnvelopeNow(pairTopic, { v: 1, k: "hello", from: clientId });
+          }
+        });
+      };
+      ntfyPairRef.current = pairWithLocalCode;
+
       const connect = async () => {
         if (stopped || authFailed) return;
-        if (!identityVerified) {
-          const ok = await loadIdentity();
-          if (stopped || authFailed || !ok) return;
-        }
         try {
           if (!topic) topic = await deriveNtfyTopic(key);
           if (stopped || authFailed) return;
           ntfyTopicRef.current = topic;
+          if (!identityVerified) void loadIdentity();
           const socket = new WebSocket(`${ntfyWsBase}/${encodeURIComponent(topic)}/ws`);
           activeSocket = socket;
           wsRef.current = socket;
@@ -602,13 +705,15 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
             openTopics.add(topic);
             setStatus("connected");
             setClientId(clientId);
-            publishEnvelope({ v: 1, k: "hello", from: clientId });
+            publishEnvelopeNow(topic, { v: 1, k: "hello", from: clientId });
           };
 
           socket.onmessage = (event) => {
             if (stopped || activeSocket !== socket) return;
             const raw = String(event.data);
-            messageQueue = messageQueue.then(() => handleRaw(raw)).catch(() => {});
+            messageQueue = messageQueue
+              .then(() => handleRaw(raw, topic))
+              .catch(() => {});
           };
 
           socket.onclose = () => {
@@ -632,6 +737,7 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
       };
 
       syncDeviceTopics();
+      publishDevices();
       presenceTimer = window.setInterval(publishDevices, 5000);
       void connect();
 
@@ -665,10 +771,17 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
         extraSockets.clear();
         openTopics.clear();
         desiredTopics.clear();
+        for (const pending of pendingPairs.values()) {
+          window.clearTimeout(pending.timer);
+          pending.reject(new Error("Relay closed."));
+        }
+        pendingPairs.clear();
+        pairTopics.clear();
         ntfyDeviceTopicsRef.current = new Map();
         ntfyTopicRef.current = "";
         ntfyRefreshRef.current = null;
         ntfyNotePairedRef.current = null;
+        ntfyPairRef.current = null;
         sendQueueRef.current = Promise.resolve();
       };
     }
@@ -830,12 +943,7 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
     if (isNtfyMode(mode)) {
       const primaryTopic = ntfyTopicRef.current;
       const topic = ntfyDeviceTopicsRef.current.get(target) || primaryTopic;
-      if (
-        !socket ||
-        socket.readyState !== WebSocket.OPEN ||
-        !primaryTopic ||
-        !ntfyOpenTopicsRef.current.has(topic)
-      ) {
+      if (!primaryTopic || !topic || !ntfyOpenTopicsRef.current.has(topic)) {
         return false;
       }
       const envelope: RelayEnvelope = {
@@ -889,6 +997,16 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
     ntfyNotePairedRef.current?.(device);
   }, []);
 
+  const pairWithNtfyCode = useCallback((code: string) => {
+    const pair = ntfyPairRef.current;
+    if (!pair) {
+      return Promise.reject(
+        new Error("Pairing is not ready. Reload the page and try again."),
+      );
+    }
+    return pair(code);
+  }, []);
+
   const reconnect = useCallback(() => {
     setGeneration((value) => value + 1);
   }, []);
@@ -906,5 +1024,6 @@ export function useRelaySocket(key: string | null, mode: RelayMode) {
     refreshDevices,
     refreshAccount,
     notePairedDevice,
+    pairWithNtfyCode,
   };
 }

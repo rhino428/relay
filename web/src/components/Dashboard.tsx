@@ -56,6 +56,7 @@ type DashboardProps = {
   onThemeChange: (theme: ThemeId) => void;
   onOwnCodeChanged: (code: string) => void;
   onPairedDevice: (device: Device) => void;
+  onPairLocal?: (code: string) => Promise<Device>;
   onAccountRefresh: () => Promise<void>;
   onConnect: (device: Device) => void;
   onLock: () => void;
@@ -73,6 +74,7 @@ export function Dashboard({
   onThemeChange,
   onOwnCodeChanged,
   onPairedDevice,
+  onPairLocal,
   onAccountRefresh,
   onConnect,
   onLock,
@@ -275,6 +277,7 @@ export function Dashboard({
               mode={mode}
               devices={devices}
               onPaired={onPairedDevice}
+              onPairLocal={onPairLocal}
               onConnect={onConnect}
             />
           </div>

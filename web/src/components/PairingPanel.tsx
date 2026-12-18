@@ -6,7 +6,7 @@ import {
   LoaderCircle,
 } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import { pairWithCode } from "../lib/api";
+import { ApiError, pairWithCode } from "../lib/api";
 import type { RelayMode } from "../lib/relay";
 import type { Device, UserInfo } from "../types";
 
@@ -17,6 +17,7 @@ type PairingPanelProps = {
   mode: RelayMode;
   devices: Device[];
   onPaired: (device: Device) => void;
+  onPairLocal?: (code: string) => Promise<Device>;
   onConnect: (device: Device) => void;
 };
 
@@ -27,6 +28,7 @@ export function PairingPanel({
   mode,
   devices,
   onPaired,
+  onPairLocal,
   onConnect,
 }: PairingPanelProps) {
   const [code, setCode] = useState("");
@@ -35,19 +37,49 @@ export function PairingPanel({
   const [paired, setPaired] = useState<Device | null>(null);
 
   const isChromebook = mode === "chromebook";
-  const canPair = Boolean(user) || isOwner;
+  // School networks can block the relay server. In Chromebook mode, pairing
+  // goes directly over the ntfy servers in that case, so keep the input open.
+  const canPair = Boolean(user) || isOwner || isChromebook;
   const canSubmit = canPair && !busy && code.trim().length >= 4;
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!canSubmit) return;
+    const trimmed = code.trim();
     setBusy(true);
     setError(null);
     setPaired(null);
+    let usedLocal = false;
     try {
-      const result = await pairWithCode(accessKey, code.trim());
-      setPaired(result.device);
-      onPaired(result.device);
+      let device: Device;
+      const apiReady = Boolean(user) || isOwner;
+      const pairLocal = async (): Promise<Device> => {
+        if (!onPairLocal) {
+          throw new Error("Pairing is not ready. Reload the page and try again.");
+        }
+        usedLocal = true;
+        return await onPairLocal(trimmed);
+      };
+      if (isChromebook && !apiReady) {
+        device = await pairLocal();
+      } else {
+        try {
+          const result = await pairWithCode(accessKey, trimmed);
+          device = result.device;
+        } catch (err) {
+          const canUseLocal =
+            !(err instanceof ApiError) ||
+            err.status >= 500 ||
+            err.status === 429;
+          if (isChromebook && onPairLocal && canUseLocal) {
+            device = await pairLocal();
+          } else {
+            throw err;
+          }
+        }
+      }
+      setPaired(device);
+      if (!usedLocal) onPaired(device);
       setCode("");
     } catch (err) {
       setError(
