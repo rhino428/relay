@@ -81,9 +81,13 @@ over HTTPS/WSS.
 
    Copy the `https://....trycloudflare.com` address from the output.
 
-3. Put that address in `.github/workflows/pages.yml` as `VITE_RELAY_URL` and
-   push to `main`. In GitHub, open **Settings → Pages** and set **Source** to
-   **GitHub Actions** if it is not set yet.
+3. Put that address in `.github/workflows/pages.yml` and
+   `.github/workflows/ios.yml` as `VITE_RELAY_URL`, in `release/.env` as
+   `RELAY_SERVER`, and in the APK build command below. Push to `main`. In
+   GitHub, open **Settings → Pages** and set **Source** to **GitHub Actions**
+   if it is not set yet. Rebuild the APK and run
+   `python scripts/make-share-pack.py` so the apps and share pack use the new
+   address.
 
 4. Open `https://<your-github-name>.github.io/relay/`. Start the host agent with
    `python agent.py --server https://<your-tunnel-address>` and enter the same
