@@ -106,7 +106,7 @@ while ($true) {
       -Arguments @("tunnel", "--url", $RelayUrl, "--no-autoupdate") `
       -OutLog $tunOut -ErrLog $tunErr
     $url = $null
-    for ($i = 0; $i -lt 30; $i++) {
+    for ($i = 0; $i -lt 120; $i++) {
       Start-Sleep -Milliseconds 500
       $text = ""
       try { $text += Get-Content -LiteralPath $tunErr -Raw -ErrorAction SilentlyContinue } catch {}

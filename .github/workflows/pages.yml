@@ -27,7 +27,7 @@ jobs:
         run: bun run build
         env:
           VITE_BASE: /relay/
-          VITE_RELAY_URL: https://boots-guests-milton-graduated.trycloudflare.com
+          VITE_RELAY_URL: https://aspects-ought-prizes-sector.trycloudflare.com
           VITE_RELAY_MODE: normal
           VITE_NTFY_URL: https://ntfy.envs.net
       - uses: actions/configure-pages@v5

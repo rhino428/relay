@@ -37,7 +37,7 @@ jobs:
           # Relative assets work inside the Capacitor app and on any local origin.
           VITE_BASE: ./
           # Public WSS relay address. Update this when the tunnel changes.
-          VITE_RELAY_URL: https://boots-guests-milton-graduated.trycloudflare.com
+          VITE_RELAY_URL: https://aspects-ought-prizes-sector.trycloudflare.com
 
       - name: Create iOS project
         run: bun x cap add ios

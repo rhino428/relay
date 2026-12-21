@@ -169,7 +169,7 @@ To build the APK, use JDK 21 and an Android SDK with platform 35:
 
 ```sh
 bun install
-VITE_BASE=./ VITE_RELAY_URL=https://boots-guests-milton-graduated.trycloudflare.com \
+VITE_BASE=./ VITE_RELAY_URL=https://aspects-ought-prizes-sector.trycloudflare.com \
   bun run build
 bun x cap sync android
 cd android && ./gradlew assembleRelease
